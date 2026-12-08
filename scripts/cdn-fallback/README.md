@@ -45,7 +45,7 @@ docker compose exec -T rust-srec sh -c \
 
 ## Database compatibility
 
-The `0.9.0-cdn-fallback` recorder accepts new databases and databases from the upstream `v0.9.0` release. Use a separate database volume when switching from `0.8.0-cdn-fallback`. That image's CDN history migration uses the same version number as the notification proxy migration in upstream `v0.9.0`, so opening that database directly fails SQLx's migration check. Keep the old database for access to earlier recordings and for rollback.
+The `0.9.0-cdn-fallback` recorder accepts new databases and databases from upstream `v0.9.0` or earlier CDN fallback images. On upgrade it moves saved CDN hostnames into a dedicated table and removes the old fork migration entry after matching its checksum. The upstream notification proxy migration can then run under its own version number. Back up the existing database before starting the new recorder so you can restore it if you need to roll back.
 
 ### Switching from a development image
 
