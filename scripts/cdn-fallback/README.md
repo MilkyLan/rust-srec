@@ -6,27 +6,29 @@ The scheduled workflow checks once a day and skips versions with both images alr
 
 ## Recording behavior
 
-For a Douyin room, the recorder prefers eligible streams outside the CDN blacklist. The recorder keeps polling when every eligible stream is blacklisted. On the fifth consecutive check that finds the room live and only eligible blacklisted streams, it tries the streams from that check and emits a warning. An offline result, extraction error, or check without eligible streams resets the count. Both the built-in extractor and Streamlink use this selection rule. Other platforms continue to enforce the blacklist strictly.
+For a Douyin room, the first nonempty preferred quality is the target. With no preferred quality configured, any quality is eligible. If a live room has no eligible stream outside the CDN blacklist, the recorder waits 10 seconds and fetches the streams again. It makes up to five retries after the initial check. An eligible stream outside the blacklist ends the retries immediately. After the fifth retry, the recorder can use an eligible blacklisted stream from that response. If the final response has no eligible stream at the target quality, the recorder keeps monitoring. Going offline ends the retries. Both the built-in extractor and Streamlink use this selection rule. Other platforms continue to enforce the blacklist strictly.
 
-For Douyin, the CDN blacklist and preferences match substrings of the stream hostname, ignoring case. For example, `26.` matches `pull-flv-f26.douyinliving.com` and `26-admin.` matches `pull-flv-f26-admin.douyinliving.com`.
+For Douyin, the CDN blacklist and preferences compare against the stream hostname, ignoring case. For example, the plain entries `26.` and `26-admin.` match substrings of `pull-flv-f26.douyinliving.com` and `pull-flv-f26-admin.douyinliving.com`, respectively.
+
+Blacklist entries containing `*` match the entire value, with each `*` standing for zero or more characters. For example, `*26*` matches any hostname containing `26`, and `pull-*.douyinliving.com` matches hostnames with that prefix and suffix. Other characters are matched literally. For platforms other than Douyin, the value is the stream's CDN field when present and the full stream URL otherwise.
 
 ## Session CDN hosts
 
-Each recording session keeps a list of the CDN hostnames seen across its live checks, including candidates excluded by stream selection. Select **CDN** between **Explore** and the more options button to open the list in a popover. Each hostname appears once, for example `pull-flv-q13.douyincdn.com`. Sessions completed before this feature was installed show an empty list.
+Each recording session keeps a list of the CDN hostnames seen across its live checks, including candidates excluded by stream selection. Select **CDN** between **Explore** and the more options button to open the list in a popover. Results from Douyin retries carry the retry number, for example `try1：pull-flv-q13.douyincdn.com`. The same hostname can appear under more than one retry number. Sessions completed before this feature was installed show an empty list.
 
 ## Install with Docker Compose
 
-Back up the database and Compose file before replacing an existing recorder. If the current recorder uses a development image, check the database compatibility described below first. Set both services' `image` values to the published fallback tag for the desired release. The Compose setting below uses upstream `v0.8.0`.
+Back up the database and Compose file before replacing an existing recorder. If the current recorder uses a development image, check the database compatibility described below first. Set both services' `image` values to the published fallback tag for the desired release. The Compose setting below targets upstream [`v0.9.0`](https://github.com/hua0512/rust-srec/releases/tag/rust-srec-v0.9.0) and can be used once both images have been published.
 
 ```yaml
 services:
   rust-srec:
-    image: ghcr.io/milkylan/rust-srec:0.8.0-cdn-fallback
+    image: ghcr.io/milkylan/rust-srec:0.9.0-cdn-fallback
   frontend:
-    image: ghcr.io/milkylan/rust-srec-frontend:0.8.0-cdn-fallback
+    image: ghcr.io/milkylan/rust-srec-frontend:0.9.0-cdn-fallback
 ```
 
-Keep the existing volumes and environment settings. From the Compose project directory, pull the images, recreate both services, and check their status.
+Keep the environment settings and use a database volume compatible with the target image. From the Compose project directory, pull the images, recreate both services, and check their status.
 
 ```sh
 docker compose pull rust-srec frontend
@@ -41,15 +43,17 @@ docker compose exec -T rust-srec sh -c \
   'curl -fsS "http://127.0.0.1:${API_PORT:-12555}/api/health/live"'
 ```
 
-## Database compatibility when switching from a development image
+## Database compatibility
+
+The `0.9.0-cdn-fallback` recorder accepts new databases and databases from the upstream `v0.9.0` release. Use a separate database volume when switching from `0.8.0-cdn-fallback`. That image's CDN history migration uses the same version number as the notification proxy migration in upstream `v0.9.0`, so opening that database directly fails SQLx's migration check. Keep the old database for access to earlier recordings and for rollback.
+
+### Switching from a development image
 
 At startup, SQLx reads the database's `_sqlx_migrations` table and compares the recorded migration versions with the migrations embedded in the recorder. A migration recorded in the database and absent from the image stops startup with an error such as `migration 20261108120000 was previously applied but is missing in the resolved migrations`. An image that includes the same applied migrations can pass this check.
 
-Migration [`20261108120000`](https://github.com/hua0512/rust-srec/blob/4691f860/rust-srec/migrations/20261108120000_disable_cancelled_streamers.sql) landed after the `v0.8.0` release. It converts `CANCELLED` streamers to `DISABLED` and clears their error and retry state. The migration updates rows without changing the schema.
+Migration [`20261108120000`](https://github.com/hua0512/rust-srec/blob/rust-srec-v0.9.0/rust-srec/migrations/20261108120000_disable_cancelled_streamers.sql) first shipped in `v0.9.0`. It converts `CANCELLED` streamers to `DISABLED` and clears their error and retry state. The migration updates rows without changing the schema.
 
-For this specific migration, the `0.8.0-cdn-fallback` image was verified against a copy of an affected database after removing only the corresponding row from `_sqlx_migrations`. That edit leaves the streamer data changes in place. To use this workaround, first stop the recorder, make a consistent SQLite backup, and repeat the startup check on a copy before editing the deployment database. Keep the backup so the original migration history can be restored if needed. A future image that includes the migration will consider it pending and run it again. Other migration IDs require their own compatibility check.
-
-The fallback recorder adds a database migration for the CDN history. Keep the pre-upgrade database backup if you need to roll back to a recorder image that does not include that migration.
+The `0.9.0-cdn-fallback` image includes this migration. Development images can include migrations after the stable release, so compare the applied versions with those in the release before switching.
 
 ## Build and publish
 
