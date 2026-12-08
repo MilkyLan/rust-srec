@@ -1,8 +1,8 @@
 # Douyin CDN fallback image
 
-The [GitHub Actions workflow](../../.github/workflows/cdn-fallback.yml) follows stable `rust-srec-vX.Y.Z` releases from `hua0512/rust-srec`. The recorder and web frontend images use the same upstream release tag, carry the `X.Y.Z-cdn-fallback` tag, and target `linux/amd64`. The upstream `main` branch and `dev` image may include changes made after that tag, even when the program reports the same version number.
+The [GitHub Actions workflow](../../.github/workflows/cdn-fallback.yml) follows stable `rust-srec-vX.Y.Z` releases from `hua0512/rust-srec`. The recorder and web frontend images use the same upstream release tag and target `linux/amd64`. Both images carry `X.Y.Z-cdn-fallback` and `latest` tags. The upstream `main` branch and `dev` image may include changes made after that tag, even when the program reports the same version number.
 
-The scheduled workflow checks once a day and skips versions with both images already in the registry. It also runs on manual dispatch and on pushes to the fork's `main` branch that touch the workflow or files in this directory.
+The scheduled workflow checks once a day and skips publishing when both `latest` tags already match the current versioned images. It also runs on manual dispatch and on pushes to the fork's `main` branch that touch the workflow or files in this directory.
 
 ## Recording behavior
 
@@ -28,7 +28,7 @@ services:
     image: ghcr.io/milkylan/rust-srec-frontend:0.9.0-cdn-fallback
 ```
 
-Keep the environment settings and use a database volume compatible with the target image. From the Compose project directory, pull the images, recreate both services, and check their status.
+Use `latest` on both services to follow the newest published pair when you pull updates. Keep both versioned tags if you want to stay on a specific release. Keep the environment settings and use a database volume compatible with the target image. From the Compose project directory, pull the images, recreate both services, and check their status.
 
 ```sh
 docker compose pull rust-srec frontend

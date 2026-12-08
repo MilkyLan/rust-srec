@@ -67,11 +67,18 @@ jobs:
           FRONTEND: ${{ steps.release.outputs.frontend }}
         shell: bash
         run: |
+          latest_matches_version() {
+            local version_ref=$1 version_digest latest_digest
+            version_digest=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$version_ref") || return 1
+            latest_digest=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "${version_ref%:*}:latest") || return 1
+            [[ -n "$version_digest" && "$version_digest" == "$latest_digest" ]]
+          }
+
           if [[ "$GITHUB_EVENT_NAME" == schedule ]] \
-            && docker buildx imagetools inspect "$IMAGE" >/dev/null 2>&1 \
-            && docker buildx imagetools inspect "$FRONTEND" >/dev/null 2>&1; then
+            && latest_matches_version "$IMAGE" 2>/dev/null \
+            && latest_matches_version "$FRONTEND" 2>/dev/null; then
             echo 'run=false' >> "$GITHUB_OUTPUT"
-            printf '\nThe scheduled check found both images already published.\n' >> "$GITHUB_STEP_SUMMARY"
+            printf '\nThe scheduled check found both versioned images with matching latest tags.\n' >> "$GITHUB_STEP_SUMMARY"
           else
             echo 'run=true' >> "$GITHUB_OUTPUT"
           fi
@@ -173,10 +180,33 @@ jobs:
             org.opencontainers.image.version=${{ steps.release.outputs.version }}-cdn-fallback
             io.github.rust-srec.upstream-revision=${{ steps.source.outputs.revision }}
 
-      - name: Record published digests
+      - name: Publish and verify both latest tags
         if: github.ref == 'refs/heads/main' && steps.check.outputs.run == 'true'
         env:
-          DIGEST: ${{ steps.image.outputs.digest }}
+          IMAGE: ${{ steps.release.outputs.image }}
+          FRONTEND: ${{ steps.release.outputs.frontend }}
+          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
           FRONTEND_DIGEST: ${{ steps.frontend.outputs.digest }}
+        shell: bash
         run: |
-          printf '\nPublished recorder digest: %s\n\nPublished frontend digest: %s\n' "$DIGEST" "$FRONTEND_DIGEST" >> "$GITHUB_STEP_SUMMARY"
+          recorder_latest=${IMAGE%:*}:latest
+          frontend_latest=${FRONTEND%:*}:latest
+          docker buildx imagetools create --prefer-index=false --tag "$recorder_latest" "${IMAGE%:*}@$IMAGE_DIGEST"
+          docker buildx imagetools create --prefer-index=false --tag "$frontend_latest" "${FRONTEND%:*}@$FRONTEND_DIGEST"
+
+          verify_digest() {
+            local ref=$1 expected=$2 actual
+            actual=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$ref")
+            if [[ "$actual" != "$expected" ]]; then
+              echo "::error::$ref resolved to $actual instead of $expected"
+              return 1
+            fi
+          }
+
+          verify_digest "$IMAGE" "$IMAGE_DIGEST"
+          verify_digest "$recorder_latest" "$IMAGE_DIGEST"
+          verify_digest "$FRONTEND" "$FRONTEND_DIGEST"
+          verify_digest "$frontend_latest" "$FRONTEND_DIGEST"
+          printf '\n%s and %s: `%s`\n\n%s and %s: `%s`\n' \
+            "$IMAGE" "$recorder_latest" "$IMAGE_DIGEST" \
+            "$FRONTEND" "$frontend_latest" "$FRONTEND_DIGEST" >> "$GITHUB_STEP_SUMMARY"
