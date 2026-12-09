@@ -6,7 +6,7 @@ The scheduled workflow checks once a day and skips publishing when both `latest`
 
 ## Recording behavior
 
-For a Douyin room, the first nonempty preferred quality is the target. With no preferred quality configured, any quality is eligible. If a live room has no eligible stream outside the CDN blacklist, the recorder waits 10 seconds and fetches the streams again. It makes up to five retries after the initial check. An eligible stream outside the blacklist ends the retries immediately. After the fifth retry, the recorder can use an eligible blacklisted stream from that response. If the final response has no eligible stream at the target quality, the recorder keeps monitoring. Going offline ends the retries. Both the built-in extractor and Streamlink use this selection rule. Other platforms continue to enforce the blacklist strictly.
+If a live Douyin room has no eligible stream outside the CDN blacklist, the recorder waits 10 seconds and fetches the streams again, up to five times. An eligible stream outside the blacklist ends retries immediately. After the fifth retry, the recorder can use an eligible blacklisted stream from that response. The preferred quality affects the ranking of available streams. Going offline ends the retries. Both the built-in extractor and Streamlink use this selection rule. Other platforms continue to enforce the blacklist strictly.
 
 For Douyin, the CDN blacklist and preferences compare against the stream hostname, ignoring case. For example, the plain entries `26.` and `26-admin.` match substrings of `pull-flv-f26.douyinliving.com` and `pull-flv-f26-admin.douyinliving.com`, respectively.
 

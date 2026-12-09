@@ -248,7 +248,7 @@ index bb011aaaf78869dd239b85264bb69d2f6ded8cb2..4dbf96d7e9d0f1f1cedc0a6377b99f5a
          pipeline_notes: None,
      }
 diff --git a/rust-srec/crates/srec-recorder/src/downloader/stream_selector.rs b/rust-srec/crates/srec-recorder/src/downloader/stream_selector.rs
-index f70136a13fd769b50423c67b94a03e47b2437ff1..f3f0511b1b7c4169d5bd87bff2e85923c7180341 100644
+index f70136a13fd769b50423c67b94a03e47b2437ff1..f61517cde79891430f14c1d71454afdb20ea110e 100644
 --- a/rust-srec/crates/srec-recorder/src/downloader/stream_selector.rs
 +++ b/rust-srec/crates/srec-recorder/src/downloader/stream_selector.rs
 @@ -7,6 +7,7 @@ use platforms_parser::media::{StreamFormat, StreamInfo, formats::MediaFormat};
@@ -275,7 +275,7 @@ index f70136a13fd769b50423c67b94a03e47b2437ff1..f3f0511b1b7c4169d5bd87bff2e85923
      normalized_qualities: Vec<String>,
      normalized_preferred_cdns: Vec<String>,
      normalized_blacklisted_cdns: Vec<String>,
-+    douyin_selection: bool,
++    match_cdn_hostname: bool,
  }
  
  impl StreamSelector {
@@ -283,15 +283,15 @@ index f70136a13fd769b50423c67b94a03e47b2437ff1..f3f0511b1b7c4169d5bd87bff2e85923
              .collect();
          Self {
              config,
-+            douyin_selection: false,
++            match_cdn_hostname: false,
              normalized_qualities,
              normalized_preferred_cdns,
              normalized_blacklisted_cdns,
          }
      }
  
-+    pub(crate) fn with_douyin_selection(mut self) -> Self {
-+        self.douyin_selection = true;
++    pub(crate) fn with_cdn_hostname_matching(mut self) -> Self {
++        self.match_cdn_hostname = true;
 +        self
 +    }
 +
@@ -348,36 +348,7 @@ index f70136a13fd769b50423c67b94a03e47b2437ff1..f3f0511b1b7c4169d5bd87bff2e85923
          let candidates = if filtered.is_empty() {
              debug!(
                  available = eligible.len(),
-@@ -198,15 +222,26 @@ impl StreamSelector {
-     /// [`StreamInfo::format_opt_in`] is admitted only when its format is the
-     /// first preferred format; ranking it below other formats would not be
-     /// enough, because quality and CDN preferences are scored before format.
-+    /// Douyin also requires the first configured quality when one is set.
-     #[must_use]
-     pub fn admits(&self, stream: &StreamInfo) -> bool {
--        !stream.format_opt_in
-+        let format_admitted = !stream.format_opt_in
-             || self
-                 .config
-                 .preferred_formats
-                 .as_deref()
-                 .and_then(<[StreamFormat]>::first)
--                == Some(&stream.stream_format)
-+                == Some(&stream.stream_format);
-+        format_admitted && self.admits_target_quality(stream)
-+    }
-+
-+    fn admits_target_quality(&self, stream: &StreamInfo) -> bool {
-+        !self.douyin_selection
-+            || self
-+                .normalized_qualities
-+                .iter()
-+                .position(|quality| !quality.is_empty())
-+                .is_none_or(|preferred| self.quality_score(stream) == preferred)
-     }
- 
-     /// Check if a stream matches the selection criteria.
-@@ -297,17 +332,24 @@ impl StreamSelector {
+@@ -297,17 +321,24 @@ impl StreamSelector {
              .unwrap_or(usize::MAX)
      }
  
@@ -394,7 +365,7 @@ index f70136a13fd769b50423c67b94a03e47b2437ff1..f3f0511b1b7c4169d5bd87bff2e85923
 -            .unwrap_or_else(|| Cow::Borrowed(&stream.url))
 +    /// Identify the CDN for matching. In hostname mode, ignore all other URL components.
 +    fn get_cdn_source<'a>(&self, stream: &'a StreamInfo) -> Option<Cow<'a, str>> {
-+        if self.douyin_selection {
++        if self.match_cdn_hostname {
 +            return Url::parse(&stream.url)
 +                .ok()
 +                .and_then(|url| url.host_str().map(str::to_owned))
@@ -413,7 +384,7 @@ index f70136a13fd769b50423c67b94a03e47b2437ff1..f3f0511b1b7c4169d5bd87bff2e85923
      }
  
      /// Get the CDN preference score (lower is better).
-@@ -317,7 +359,10 @@ impl StreamSelector {
+@@ -317,7 +348,10 @@ impl StreamSelector {
              return 0;
          }
  
@@ -425,7 +396,7 @@ index f70136a13fd769b50423c67b94a03e47b2437ff1..f3f0511b1b7c4169d5bd87bff2e85923
          self.normalized_preferred_cdns
              .iter()
              .position(|c| cdn_lower.contains(c.as_str()))
-@@ -325,20 +370,43 @@ impl StreamSelector {
+@@ -325,18 +359,41 @@ impl StreamSelector {
      }
  
      /// Check if a stream's CDN is blacklisted.
@@ -446,9 +417,9 @@ index f70136a13fd769b50423c67b94a03e47b2437ff1..f3f0511b1b7c4169d5bd87bff2e85923
              .iter()
 -            .any(|blacklisted| cdn_lower.contains(blacklisted.as_str()))
 +            .any(|pattern| matches_cdn_blacklist(&cdn_lower, pattern))
-     }
- }
- 
++    }
++}
++
 +fn matches_cdn_blacklist(source: &str, pattern: &str) -> bool {
 +    let Some((prefix, rest)) = pattern.split_once('*') else {
 +        return source.contains(pattern);
@@ -466,14 +437,12 @@ index f70136a13fd769b50423c67b94a03e47b2437ff1..f3f0511b1b7c4169d5bd87bff2e85923
 +            return false;
 +        };
 +        remaining = tail;
-+    }
+     }
 +    true
-+}
-+
+ }
+ 
  impl Default for StreamSelector {
-     fn default() -> Self {
-         Self::new()
-@@ -746,6 +814,47 @@ mod tests {
+@@ -746,6 +803,47 @@ mod tests {
      /// The blacklist matches a stream's `cdn` extra case-insensitively, wins
      /// over a CDN preference, and is checked against the extra instead of the
      /// URL when the extra is present.
@@ -498,7 +467,7 @@ index f70136a13fd769b50423c67b94a03e47b2437ff1..f3f0511b1b7c4169d5bd87bff2e85923
 +                blacklisted_cdns: vec![pattern.into()],
 +                ..Default::default()
 +            })
-+            .with_douyin_selection();
++            .with_cdn_hostname_matching();
 +            assert_eq!(
 +                selector.sort_candidates(&streams).is_empty(),
 +                blocked,
@@ -522,7 +491,7 @@ index f70136a13fd769b50423c67b94a03e47b2437ff1..f3f0511b1b7c4169d5bd87bff2e85923
      fn cdn_blacklist_matches_the_cdn_extra_case_insensitively_and_beats_preferences() {
          let with_cdn = |url: &str, format, priority, cdn: &str| {
 diff --git a/rust-srec/crates/srec-recorder/src/monitor/detector.rs b/rust-srec/crates/srec-recorder/src/monitor/detector.rs
-index 264b3bacbf51556e998153a70305199179160054..3c8eba942b011102f37138a5aacca94da914c68c 100644
+index 264b3bacbf51556e998153a70305199179160054..84aa736d75cf7f502d420a1499e390c18f0e2544 100644
 --- a/rust-srec/crates/srec-recorder/src/monitor/detector.rs
 +++ b/rust-srec/crates/srec-recorder/src/monitor/detector.rs
 @@ -3,11 +3,14 @@
@@ -614,7 +583,7 @@ index 264b3bacbf51556e998153a70305199179160054..3c8eba942b011102f37138a5aacca94d
 +            None => StreamSelector::new(),
 +        };
 +        let selector = if is_douyin {
-+            selector.with_douyin_selection()
++            selector.with_cdn_hostname_matching()
 +        } else {
 +            selector
 +        };
@@ -755,7 +724,7 @@ index 264b3bacbf51556e998153a70305199179160054..3c8eba942b011102f37138a5aacca94d
 +                    warn!(
 +                        streamer = %streamer.name,
 +                        streams = candidates.len(),
-+                        "Douyin CDN retries exhausted. Trying blacklisted candidates at the target quality."
++                        "Douyin CDN retries exhausted. Trying blacklisted candidates."
 +                    );
                  }
 -                None => StreamSelector::new(),
@@ -768,20 +737,7 @@ index 264b3bacbf51556e998153a70305199179160054..3c8eba942b011102f37138a5aacca94d
              if let Some(stream) = candidates.first() {
                  debug!(quality = %stream.quality, "selected stream candidate");
              } else if media_info.streams.iter().any(|s| selector.admits(s)) {
-@@ -587,6 +640,12 @@ impl StreamDetector {
-                     "Streamer is live but every stream is on a blacklisted CDN. Treating as OFFLINE."
-                 );
-                 return Ok(LiveStatus::Offline);
-+            } else if !media_info.streams.is_empty() && allow_blacklisted_cdn {
-+                debug!(
-+                    streamer = %streamer.name,
-+                    "Douyin CDN retries ended without an eligible stream at the target quality"
-+                );
-+                return Ok(LiveStatus::Offline);
-             } else if !media_info.streams.is_empty() {
-                 let mut formats: Vec<&str> = media_info
-                     .streams
-@@ -783,6 +842,20 @@ impl Default for StreamDetector {
+@@ -783,6 +836,20 @@ impl Default for StreamDetector {
      }
  }
  
@@ -802,7 +758,7 @@ index 264b3bacbf51556e998153a70305199179160054..3c8eba942b011102f37138a5aacca94d
  fn terminal_status(error: &ExtractorError) -> Option<LiveStatus> {
      match error {
          ExtractorError::NoStreamsFound => Some(LiveStatus::Offline),
-@@ -833,7 +906,9 @@ mod tests {
+@@ -833,7 +900,9 @@ mod tests {
      struct FakeExtractor {
          base: platforms_parser::extractor::platform_extractor::Extractor,
          media: std::sync::Mutex<
@@ -813,7 +769,7 @@ index 264b3bacbf51556e998153a70305199179160054..3c8eba942b011102f37138a5aacca94d
          >,
          urls: std::sync::Mutex<std::collections::VecDeque<std::result::Result<(), ExtractorError>>>,
      }
-@@ -842,6 +917,15 @@ mod tests {
+@@ -842,6 +911,15 @@ mod tests {
          fn new(
              media: std::result::Result<platforms_parser::media::MediaInfo, ExtractorError>,
              urls: Vec<std::result::Result<(), ExtractorError>>,
@@ -829,7 +785,7 @@ index 264b3bacbf51556e998153a70305199179160054..3c8eba942b011102f37138a5aacca94d
          ) -> Self {
              srec_core::utils::http_client::install_rustls_provider();
              Self {
-@@ -850,7 +934,7 @@ mod tests {
+@@ -850,7 +928,7 @@ mod tests {
                      "https://example.com/channel",
                      reqwest::Client::new(),
                  ),
@@ -838,7 +794,7 @@ index 264b3bacbf51556e998153a70305199179160054..3c8eba942b011102f37138a5aacca94d
                  urls: std::sync::Mutex::new(urls.into()),
              }
          }
-@@ -865,7 +949,7 @@ mod tests {
+@@ -865,7 +943,7 @@ mod tests {
          async fn extract(
              &self,
          ) -> std::result::Result<platforms_parser::media::MediaInfo, ExtractorError> {
@@ -847,29 +803,33 @@ index 264b3bacbf51556e998153a70305199179160054..3c8eba942b011102f37138a5aacca94d
          }
  
          async fn get_url(&self, _: &mut StreamInfo) -> std::result::Result<(), ExtractorError> {
-@@ -873,6 +957,97 @@ mod tests {
+@@ -873,6 +951,98 @@ mod tests {
          }
      }
  
 +    #[tokio::test(start_paused = true)]
 +    async fn douyin_falls_back_to_blacklisted_cdn_only_when_no_admitted_alternative_exists() {
 +        let detector = StreamDetector::new();
-+        let config = StreamSelectionConfig {
-+            preferred_qualities: vec!["原画".into(), "高清".into()],
-+            blacklisted_cdns: vec!["*blocked.example.com".into()],
-+            ..Default::default()
-+        };
 +        let douyin_url = "https://live.douyin.com/12345";
 +        let streamer = StreamerMetadata::from_db_model(&srec_sqlite::models::StreamerDbModel::new(
 +            "fixture",
 +            douyin_url,
 +            "fixture-platform",
 +        ));
++        let config = StreamSelectionConfig {
++            preferred_qualities: vec!["origin".into()],
++            blacklisted_cdns: vec!["*blocked.example.com".into()],
++            ..Default::default()
++        };
 +        let mut lower = create_test_stream();
-+        lower.url = "https://lower.example.com/stream.flv".into();
++        lower.url = "https://allowed.example.com/blocked.example.com".into();
 +        lower.quality = "高清".into();
-+        let mut orig = create_test_stream();
-+        orig.quality = "原画".into();
++        let origin = |attempt| {
++            let mut stream = create_test_stream();
++            stream.quality = "origin".into();
++            stream.url = format!("https://blocked.example.com/stream-{attempt}.flv");
++            stream
++        };
 +        let media = |streams| {
 +            let mut media =
 +                platforms_parser::media::MediaInfo::builder(douyin_url, "fixture", "fixture")
@@ -879,32 +839,28 @@ index 264b3bacbf51556e998153a70305199179160054..3c8eba942b011102f37138a5aacca94d
 +            media.additional_cdn_hosts = vec!["advertised.example.com".into()];
 +            Ok(media)
 +        };
-+        let blocked = |attempt| {
-+            let mut stream = orig.clone();
-+            stream.url = format!("https://blocked.example.com/stream-{attempt}.flv");
-+            media(vec![lower.clone(), stream])
-+        };
-+        let mut allowed = orig.clone();
-+        allowed.url = "https://allowed.example.com/blocked.example.com".into();
++        let blocked = |attempt| media(vec![origin(attempt)]);
 +
 +        let cases = [
++            (
++                vec![media(vec![origin(0), lower.clone()])],
++                Some(lower.url.clone()),
++                0,
++            ),
 +            (
 +                vec![
 +                    blocked(0),
 +                    blocked(1),
-+                    media(vec![lower.clone(), allowed.clone()]),
++                    media(vec![origin(2), lower.clone()]),
 +                ],
-+                Some(allowed.url.clone()),
++                Some(lower.url.clone()),
 +                2,
 +            ),
++            ((0..=5).map(blocked).collect(), Some(origin(5).url), 5),
 +            (
-+                (0..=5).map(blocked).collect(),
-+                Some("https://blocked.example.com/stream-5.flv".to_string()),
-+                5,
-+            ),
-+            (
-+                std::iter::once(blocked(0))
-+                    .chain((1..=5).map(|_| media(vec![lower.clone()])))
++                (0..5)
++                    .map(blocked)
++                    .chain(std::iter::once(media(vec![])))
 +                    .collect(),
 +                None,
 +                5,
@@ -930,11 +886,12 @@ index 264b3bacbf51556e998153a70305199179160054..3c8eba942b011102f37138a5aacca94d
 +                (status, _) => panic!("unexpected detection status: {status:?}"),
 +            }
 +            for retry in 1..=retries {
-+                for host in ["advertised.example.com", "lower.example.com"] {
-+                    assert!(cdn_hosts.contains(&format!("try{retry}：{host}")));
++                assert!(cdn_hosts.contains(&format!("try{retry}：advertised.example.com")));
++                if retry < retries || expected.is_some() {
++                    assert!(cdn_hosts.contains(&format!("try{retry}：blocked.example.com")));
 +                }
 +            }
-+            if let Some(url) = expected {
++            if let Some(url) = expected.filter(|_| retries > 0) {
 +                let url = url::Url::parse(&url).unwrap();
 +                let host = url.host_str().unwrap();
 +                assert!(cdn_hosts.contains(&format!("try{retries}：{host}")));
@@ -945,7 +902,7 @@ index 264b3bacbf51556e998153a70305199179160054..3c8eba942b011102f37138a5aacca94d
      #[tokio::test]
      async fn detector_keeps_initial_and_url_authentication_errors_typed() {
          let streamer = StreamerMetadata::from_db_model(&srec_sqlite::models::StreamerDbModel::new(
-@@ -901,7 +1076,7 @@ mod tests {
+@@ -901,7 +1071,7 @@ mod tests {
                  FakeExtractor::new(Err(authentication), vec![])
              };
              let error = detector
@@ -954,7 +911,7 @@ index 264b3bacbf51556e998153a70305199179160054..3c8eba942b011102f37138a5aacca94d
                  .await
                  .unwrap_err();
              assert!(
-@@ -920,7 +1095,7 @@ mod tests {
+@@ -920,7 +1090,7 @@ mod tests {
              vec![Err(ExtractorError::Other("signed-url-secret".into()))],
          );
          let error = detector
@@ -963,7 +920,7 @@ index 264b3bacbf51556e998153a70305199179160054..3c8eba942b011102f37138a5aacca94d
              .await
              .unwrap_err();
          assert!(matches!(error, crate::Error::Extractor(_)));
-@@ -1017,7 +1192,7 @@ mod tests {
+@@ -1017,7 +1187,7 @@ mod tests {
              vec![Ok(())],
          );
          let status = StreamDetector::new()
@@ -972,7 +929,7 @@ index 264b3bacbf51556e998153a70305199179160054..3c8eba942b011102f37138a5aacca94d
              .await
              .unwrap();
          assert!(matches!(status.status, LiveStatus::Offline), "{status:?}");
-@@ -1057,7 +1232,7 @@ mod tests {
+@@ -1057,7 +1227,7 @@ mod tests {
                  vec![Ok(())],
              );
              let result = StreamDetector::new()
@@ -1713,7 +1670,7 @@ index 9d4cff3cccd7c6f5ccc4806c4b67fd9eb524e151..00e7d6c05bd365872c7b513f6d053b2a
          streamer_id: Some("streamer".into()),
          streamer_name: Some("Snapshot 名称".into()),
 diff --git a/rust-srec/docs/en/release-notes/unreleased.md b/rust-srec/docs/en/release-notes/unreleased.md
-index 07b68aaaf76945b2faad5bd31b86a19c4a7f4140..de5b2b120ef993e859b31c47b30a1a56f4830dba 100644
+index 07b68aaaf76945b2faad5bd31b86a19c4a7f4140..1d6fc9e5e5103dc7c4d6bd59863c8eea2958a65f 100644
 --- a/rust-srec/docs/en/release-notes/unreleased.md
 +++ b/rust-srec/docs/en/release-notes/unreleased.md
 @@ -2,4 +2,7 @@
@@ -1723,10 +1680,10 @@ index 07b68aaaf76945b2faad5bd31b86a19c4a7f4140..de5b2b120ef993e859b31c47b30a1a56
 -No staged changes yet for the next release.
 +- Session cards now show the CDN hostnames found for each recording. Select **CDN** between **Explore** and the more options button to open a popover with each hostname listed once.
 +- The CDN blacklist accepts `*` as a wildcard. For example, `*26*` matches a CDN name containing `26`.
-+- Douyin checks for your first preferred quality before applying the CDN blacklist. If no matching stream can be recorded outside the blacklist, it retries every 10 seconds up to five times and shows the CDNs found on each retry. After the fifth retry, it can record at the same quality from a blacklisted CDN.
++- If a Douyin room has no available stream outside the CDN blacklist, the recorder retries every 10 seconds, up to five times. The recording's CDN list shows what each retry found. After the fifth retry, the recorder can use a blacklisted CDN.
 +- Upgrading from an earlier CDN fallback image keeps recording sessions and their CDN history when opening the existing database.
 diff --git a/rust-srec/docs/zh/release-notes/unreleased.md b/rust-srec/docs/zh/release-notes/unreleased.md
-index b50875679680a7755bf07ba3d16966e51b173b4b..86f1b5978f9c56822d4bb82e2be1849cef777713 100644
+index b50875679680a7755bf07ba3d16966e51b173b4b..a5fa6f8ea665deedf41ede7fa4ee68c4062e37fd 100644
 --- a/rust-srec/docs/zh/release-notes/unreleased.md
 +++ b/rust-srec/docs/zh/release-notes/unreleased.md
 @@ -2,4 +2,7 @@
@@ -1736,7 +1693,7 @@ index b50875679680a7755bf07ba3d16966e51b173b4b..86f1b5978f9c56822d4bb82e2be1849c
 -暂无下一个版本的待发布改动。
 +- 录制会话卡片现在可以查看该场录制发现的 CDN 域名。点击「浏览」和「更多」之间的 **CDN** 按钮，即可在气泡中查看去重后的域名。
 +- CDN 黑名单支持 `*` 通配符。例如，`*26*` 可以屏蔽名称中含有 `26` 的 CDN 线路。
-+- 抖音会先按第一项首选画质筛选线路。如果黑名单外没有符合该画质的可录线路，每隔 10 秒重试一次，最多重试 5 次，并在会话的 CDN 列表中显示每次重试发现的线路。第 5 次重试后，可以使用黑名单内同画质的线路录制。
++- 抖音在黑名单外没有可用的线路时，每隔 10 秒重试一次，最多重试 5 次。录制的 CDN 列表会显示每次重试发现的线路。第 5 次重试后，可以使用黑名单内的线路录制。
 +- 从较早的 CDN 回退镜像升级时，可以继续使用原数据库，并保留录制会话及其 CDN 记录。
 diff --git a/rust-srec/frontend/src/api/schemas/session.ts b/rust-srec/frontend/src/api/schemas/session.ts
 index 0e263bcbc8592b6bacfb2c78ca3dd7f8ec3f7c2f..6a07b9d9fa803ae2a26fbf943022776a145d46b9 100644
