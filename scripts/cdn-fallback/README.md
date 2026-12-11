@@ -14,18 +14,18 @@ Blacklist entries containing `*` match the entire value, with each `*` standing 
 
 ## Session CDN hosts
 
-Each recording session keeps a list of the CDN hostnames seen across its live checks, including candidates excluded by stream selection. Select **CDN** between **Explore** and the more options button to open the list in a popover. Results from Douyin retries carry the retry number, for example `try1：pull-flv-q13.douyincdn.com`. The same hostname can appear under more than one retry number. Sessions completed before this feature was installed show an empty list.
+Each recording session keeps a list of the CDN hostnames seen across its live checks, including candidates excluded by stream selection. Select **CDN** in the top-right corner of the card to open the list in a popover. Results from Douyin retries carry the retry number, for example `try1：pull-flv-q13.douyincdn.com`. The same hostname can appear under more than one retry number. Sessions completed before this feature was installed show an empty list.
 
 ## Install with Docker Compose
 
-Back up the database and Compose file before replacing an existing recorder. If the current recorder uses a development image, check the database compatibility described below first. Set both services' `image` values to the published fallback tag for the desired release. The Compose setting below targets upstream [`v0.9.0`](https://github.com/hua0512/rust-srec/releases/tag/rust-srec-v0.9.0) and can be used once both images have been published.
+Back up the database and Compose file before replacing an existing recorder. If the current recorder uses a development image, check the database compatibility described below first. Set both services' `image` values to the published fallback tag for the desired release. The Compose setting below targets upstream [`v0.9.1`](https://github.com/hua0512/rust-srec/releases/tag/rust-srec-v0.9.1) and can be used once both images have been published.
 
 ```yaml
 services:
   rust-srec:
-    image: ghcr.io/milkylan/rust-srec:0.9.0-cdn-fallback
+    image: ghcr.io/milkylan/rust-srec:0.9.1-cdn-fallback
   frontend:
-    image: ghcr.io/milkylan/rust-srec-frontend:0.9.0-cdn-fallback
+    image: ghcr.io/milkylan/rust-srec-frontend:0.9.1-cdn-fallback
 ```
 
 Use `latest` on both services to follow the newest published pair when you pull updates. Keep both versioned tags if you want to stay on a specific release. Keep the environment settings and use a database volume compatible with the target image. From the Compose project directory, pull the images, recreate both services, and check their status.
@@ -45,7 +45,7 @@ docker compose exec -T rust-srec sh -c \
 
 ## Database compatibility
 
-The `0.9.0-cdn-fallback` recorder accepts new databases and databases from upstream `v0.9.0` or earlier CDN fallback images. On upgrade it moves saved CDN hostnames into a dedicated table and removes the old fork migration entry after matching its checksum. The upstream notification proxy migration can then run under its own version number. Back up the existing database before starting the new recorder so you can restore it if you need to roll back.
+The `0.9.1-cdn-fallback` recorder accepts new databases and databases from upstream `v0.9.0` or `v0.9.1` and earlier CDN fallback images. On upgrade it moves saved CDN hostnames into a dedicated table and removes the old fork migration entry after matching its checksum. The upstream notification proxy migration can then run under its own version number. Back up the existing database before starting the new recorder so you can restore it if you need to roll back.
 
 ### Switching from a development image
 
@@ -53,7 +53,7 @@ At startup, SQLx reads the database's `_sqlx_migrations` table and compares the 
 
 Migration [`20261108120000`](https://github.com/hua0512/rust-srec/blob/rust-srec-v0.9.0/rust-srec/migrations/20261108120000_disable_cancelled_streamers.sql) first shipped in `v0.9.0`. It converts `CANCELLED` streamers to `DISABLED` and clears their error and retry state. The migration updates rows without changing the schema.
 
-The `0.9.0-cdn-fallback` image includes this migration. Development images can include migrations after the stable release, so compare the applied versions with those in the release before switching.
+The `0.9.1-cdn-fallback` image includes this migration. Development images can include migrations after the stable release, so compare the applied versions with those in the release before switching.
 
 ## Build and publish
 

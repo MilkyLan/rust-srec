@@ -137,7 +137,7 @@ jobs:
             | tee "$RUNNER_TEMP/douyin-cdn-hosts-test.log"
           grep -F '1 passed; 0 failed;' "$RUNNER_TEMP/douyin-cdn-hosts-test.log"
           cargo test --locked -p platforms-parser --lib --features tls-native-fallback \
-            negative_v_bit_rate_maps_to_zero_without_wrapping \
+            sdk_params_fills_hidden_origin_normalizes_codecs_and_preserves_bps_bitrate \
             | tee "$RUNNER_TEMP/douyin-bitrate-test.log"
           grep -F '1 passed; 0 failed;' "$RUNNER_TEMP/douyin-bitrate-test.log"
           cargo test --locked -p srec-sqlite --lib \
