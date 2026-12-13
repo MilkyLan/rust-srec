@@ -1,0 +1,140 @@
+# Rust-Srec 维护版上游适配手册
+
+本手册覆盖 MilkyLan/rust-srec 截至 `6c6957eb` 的累计功能。已验证基线为 [rust-srec-v0.9.1](https://github.com/hua0512/rust-srec/releases/tag/rust-srec-v0.9.1)，提交 `8c644f876529ee0d541d5ec2018c36b3e06469a3`。当前补丁涉及 65 个上游文件。升级后请更新基线、行为差异和验证记录。
+基线补丁 SHA-256 为 `cd56374ce78271d7de47d0b39f53e7f3c07f3cb4bbb1c3da0211cb0ffae31da0`。在相同标签上原样重建时可用 `cmp` 逐字节比对。
+
+
+**维护入口是 [douyin.patch](douyin.patch)。** 名称沿用早期版本，文件中同时包含前后端、数据库兼容逻辑、翻译、测试和双语更新日志。仓库根目录的源码来自较早的上游版本。直接修改那份源码不会进入此工作流构建的镜像。
+
+## 1. 构建和分支
+
+- 本地 `origin` 指向 `hua0512/rust-srec`，用于读取上游。`fork` 指向 `MilkyLan/rust-srec`，维护分支为 `fork/main`。换机器后先用 `git remote -v` 核对。
+- [CDN fallback](../../.github/workflows/cdn-fallback.yml) 读取上游 GitHub Releases，排除草稿和预发布，按版本号选最高的 `rust-srec-vX.Y.Z`。检出对应标签后比对根目录 `Cargo.toml` 的工作区版本，再依次检查补丁、应用补丁、检查空白和运行回归测试。工作流没有锁定本手册的基线。
+- `main` 或 `codex/cdn-fallback` 上对工作流及 `scripts/cdn-fallback/**` 的推送会触发检查，目录内只修改文档也会触发。手动运行可指定分支。只有 `main` 会发布镜像。`codex/cdn-latest` 不在自动触发名单内。
+- 每天 UTC 03:23（北京时间 11:23）巡检。只有定时运行且前后端的版本标签都与各自的 `latest` 摘要一致时才跳过。推送和手动运行会重建同版本镜像。
+- 构建目标为 `linux/amd64`。先发布 `ghcr.io/milkylan/rust-srec`，再发布 `ghcr.io/milkylan/rust-srec-frontend`。版本标签为 `X.Y.Z-cdn-fallback`。两个构建成功后更新并核对两组 `latest` 和版本标签的摘要。前端构建参数 `VITE_UI_BUILD` 使用相同版本标识。
+- [deploy-docs.yml](../../.github/workflows/deploy-docs.yml) 跳过 fork 的自动 Pages 部署，保留手动入口。[.gitattributes](.gitattributes) 允许补丁上下文空行保留前导空格，应用后的源码仍须通过 `git diff --check`。维护仓库根目录的早期双语更新日志仅作历史记录，镜像对应的更新日志随补丁维护。
+
+## 2. 累计修改和升级检查点
+
+以下路径相对于已应用补丁的上游源码。Rust 内部包位于 `rust-srec/crates/`，前端路径相对于 `rust-srec/frontend/src/`。
+
+### 抖音线路选择、重试和通配符
+
+- `srec-recorder/src/downloader/stream_selector.rs` 负责匹配和排序。抖音偏好和黑名单只检查拉流主机名，忽略大小写，避免路径、签名参数误命中。其他平台优先使用 CDN 字段，缺失时使用完整 URL。普通黑名单规则匹配子串，含 `*` 时匹配整个目标，每个星号匹配零个或多个字符，其他字符按字面处理。保留上游画质排序，偏好画质缺失本身不触发回退。
+- `srec-recorder/src/monitor/detector.rs` 先正常提取一次。抖音仍在直播、允许录制、没有合格的非黑名单候选时，每隔 10 秒重新提取，最多 **额外 5 次**。提前发现合格线路立即结束。最后一次才允许从当次满足其他约束的黑名单候选中选择。下播、不可录制、鉴权失败和限流等情况按对应状态或错误处理。其他平台保持严格黑名单。
+- 升级时同时检查内置提取和 Streamlink，保留上游 SDK 参数解析、原画归一化及以 bps 表示的码率。历史提交 `11a5a354` 已撤回早期的画质选择改动，不要从旧补丁重新引入。
+
+### 录制会话 CDN 历史
+
+1. `crates/platforms/src/extractor/platforms/douyin/{models,request,streams,builder}.rs` 处理传统 FLV/HLS、SDK 主备、多画面及其他协议地址。`crates/platforms/src/media.rs` 和 `media/media_info.rs` 传递额外域名。历史范围包括没被选中的候选，不能把所有备用地址都变成实际录制候选。
+2. 检测器汇总去重后的主机名。首次检查保存域名，重试使用 `try1：域名` 至 `try5：域名`。同一域名可在不同轮次出现。仅存域名和轮次，避免写入带签名的完整地址。
+3. `srec-recorder/src/recorder/` 下的 `prober.rs`、`ports.rs`、`fsm/{probe,attempt}.rs` 和 `store` 负责新会话写入及重连合并。`srec-sqlite/src/models/session.rs` 与 `repositories/session*.rs` 负责读写，事务写入还涉及 `repositories/session_tx/writes.rs`。检查初次开播、同场重连、重复候选及会话删除。
+4. `srec-api/src/api/{models,queries/sessions,routes/sessions}.rs` 和前端 `api/schemas/session.ts` 传递 `cdn_hosts`。`components/sessions/session-card.tsx` 的 **CDN** 弹窗显示记录，直播中打开时查询详情。没有记录的旧会话显示空列表。升级要同时检查列表、详情、前端以及服务和维护任务的会话测试数据。
+
+### SQLite 兼容和回滚
+
+- `srec-sqlite/src/cdn_schema.rs` 和 `lib.rs` 负责启动顺序。先运行 `adopt_legacy_hosts`，再执行上游迁移，随后 `ensure_table` 确保独立表存在。`session_cdn_hosts` 的主键为 `(session_id, host)`，外键随 `live_sessions` 删除级联清理。
+- 旧维护版使用过 `20261121120000`、`20261207120001` 两个版本号，前者与上游通知代理迁移冲突。只有版本号、成功状态和旧 SQL 的完整校验和都符合时，才在同一事务中移除旧维护版记录、迁移 `live_sessions.cdn_hosts` 的 JSON 字符串并删除旧列。校验和见 `adopt_legacy_hosts`。不要按版本号直接删除迁移记录或改写已发布的 SQL。
+- 适配上游重建 `live_sessions` 的迁移时，用数据库副本确认级联删除没有清空历史。覆盖空库、上游库、两种旧维护版库、重复启动及通知代理迁移。开发版可能有正式版未包含的迁移，切换前先比对 `_sqlx_migrations`。
+- 部署前保存一致的 SQLite 备份、Compose 配置和两张旧镜像的摘要。可在停写后备份或使用 SQLite 在线备份。回滚时检查数据库与旧程序的兼容性，尤其是新任务类型还在排队的情况。恢复旧备份会丢失备份之后的写入。
+
+### 浏览器标签页标题
+
+`lib/browser-title.ts`、`routes/__root.tsx`、`components/config/appearance/browser-title-settings-card.tsx`、`routes/_authed/_dashboard/config/theme.lazy.tsx` 提供 **外观与语言** 中的标题设置。按站点使用 `localStorage` 的 `rust-srec:browser-title`，去除首尾空白，最多保留 120 个 UTF-16 码元。清空后恢复 `Rust-Srec`。检查刷新、当前页更新、同源多标签同步及不同域名隔离。
+
+### ASS 弹幕压制
+
+- `srec-processors/src/processors/ass_burnin.rs` 和 `processors.rs` 负责参数、探测、文件命名与输出。`srec-pipeline/src/manager/preview.rs` 负责预览。前端同步检查 `components/pipeline/` 下的 `presets/processor-schemas.ts`、`presets/processors/{registry.ts,ass-burnin-config-form.tsx}`、`preset-summary.ts`、`pipeline-outcome.ts` 和 `workflows/flow-editor/file-flow.ts`。
+- `rate_control` 为 `quality` 时保留旧画质逻辑，旧配置缺省此模式。`fixed` 要求填写 `video_bitrate`。`source` 对每个视频使用 `FFPROBE_PATH` 或 `ffprobe`，读取首个视频流 `v:0` 的 `stream=bit_rate`，换算成 kbps 后取与 `max_bitrate_kbps` 的较小值。探测超时 15 秒或读不到有效值时记录警告并使用上限。后两种模式不自动添加 CRF。手填 `output_options` 仍会追加。
+- **已知限制**　FLV 声明码率可能高于实际平均值，目前没有按 `videosize` 或逐包统计修正。上限限制目标平均码率，不能保证峰值和输出文件大小。画质模式仍可能传递旧的码率字段。
+- `srec-sqlite/src/lib.rs` 在迁移后只更新 `preset-default-ass-burnin` 中使用默认或显式 libx264、没有 `rate_control` 且没有非空手填码率的对象配置。写入跟随源、21000 kbps、13 个编码线程、`superfast`、MP4、空后缀及原视频和 ASS 透传。保留字体目录等其他字段。已有模式的配置再次启动不会覆盖。新建或重置表单也采用新默认值。
+- 输出格式支持 MP4、MKV、FLV 和跟随输入。旧配置缺少后缀时沿用 `_burnin`。后缀留空且扩展名相同（忽略大小写）时自动加 `_burnin` 保护原文件。检查预览和实际输出一致，确认下游拿到原输入及新文件。
+
+### 自定义执行按分类调度
+
+| 预设分类 | 保存的任务类型 | 使用的并发额度 |
+| --- | --- | --- |
+| 上传 `upload` | `execute_upload` | Upload |
+| 文件操作 `file_ops`、清理 `cleanup` | `execute_io` | I/O |
+| 其他、未分类、普通内联命令 | `execute` 或旧别名 `command` | CPU |
+
+- `srec-pipeline/src/manager/dag.rs` 在解析命名预设时确定任务类型，把结果保存在本次工作流里。仅处理 `execute` 和 `command`。改分类影响新建运行，重试和恢复沿用原分配。旧队列中的普通命令继续用 CPU。无需新增数据库列。
+- `srec-processors/src/processors/execute.rs` 共用命令执行逻辑，`srec-pipeline/src/manager.rs` 按三个池注册实例，保持相同超时。每种任务只允许一个池领取。`dag_scheduler/creation.rs` 中的 `runs_without_inputs` 需要覆盖全部别名，否则删除、移动后没有输出的通知脚本会被跳过。
+- 处理器目录仍只展示一个 **运行命令**，新增任务类型作为别名。前端 `components/pipeline/constants.tsx` 解析别名，`presets/editor/preset-meta-fields.tsx` 按分类显示并发额度。检查任务详情、预设筛选、工作流验证、无输入执行、自动及手动重试、重启恢复和内置处理器不受分类影响。
+
+## 3. 适配新版上游
+
+### 先建立独立的对照目录
+
+在维护仓库根目录用 Bash 执行。`tag` 改为待适配的正式版，保持同一个终端执行后续命令。第一次可用旧基线复现。临时目录中的源码仅供适配，最终在维护仓库提交补丁。
+
+```bash
+repo=$(git rev-parse --show-toplevel)
+patch="$repo/scripts/cdn-fallback/douyin.patch"
+tag=rust-srec-v0.9.1
+tmp=$(mktemp -d)
+git clone --depth 1 --branch "$tag" https://github.com/hua0512/rust-srec.git "$tmp/src"
+cd "$tmp/src"
+git rev-parse HEAD
+git apply --stat "$patch"
+git apply --check "$patch" && git apply --index "$patch"
+```
+
+1. 先核对标签、提交和 `Cargo.toml` 版本。补丁检查成功后，索引中是完整维护版，`git diff --cached --stat` 显示相对上游的差异，`git diff` 显示随后进行的适配。
+2. 若检查失败，在刚检出的干净临时目录用 `git apply --reject "$patch"` 应用可匹配部分。此命令可能只应用部分文件并返回非零。用 `git status --short` 和 `find . -name '*.rej'` 检查缺失文件、拒绝块及已被上游实现的功能。先对照旧标签应用原补丁后的源码，再逐项迁移。处理完后只移除已核对的拒绝文件。不要在已经部分应用的目录重复套补丁。
+3. 优先排查上游模块移动、结构体构造、数据库迁移顺序、任务类型注册和前端配置序列化。使用 `git diff --name-status <旧标签> <新标签>` 比对两版时，需要在拥有两个标签的仓库运行。若上游已等效实现，删除相应的重复改动并保留行为测试。
+4. 前端文案变动时，在 `rust-srec/frontend` 按 `.nvmrc` 和 `package.json` 准备 Node 与 pnpm，执行 `corepack pnpm install --frozen-lockfile`、`corepack pnpm extract`，补齐 `zh-CN/messages.po`，再执行 `corepack pnpm compile`。核对两种语言的 `messages.po`、`messages.ts` 及 `rust-srec/docs/{en,zh}/release-notes/unreleased.md`。生成文件冲突时从新版本源文案重新生成。
+
+### 重新生成完整补丁
+
+在临时源码根目录执行。先查看所有变更，再用 `git add -- <具体路径>` 逐项暂存手工适配的文件，包括新增和删除的文件。没有冲突且未作其他修改时，先前的 `git apply --index` 已暂存全部内容。
+
+```bash
+cd "$tmp/src"
+git status --short
+git diff --cached --stat
+git diff --cached --check
+git diff --exit-code
+git ls-files --others --exclude-standard
+git diff --cached --binary --full-index HEAD > "$tmp/next.patch"
+git clone --quiet --local "$tmp/src" "$tmp/verify"
+git -C "$tmp/verify" apply --check "$tmp/next.patch" &&
+git -C "$tmp/verify" apply --index "$tmp/next.patch" &&
+git -C "$tmp/verify" diff --cached --check &&
+test "$(git -C "$tmp/src" write-tree)" = "$(git -C "$tmp/verify" write-tree)"
+```
+
+确认没有遗漏的未暂存或未跟踪源码，且最后一组命令全部成功。临时仓库的 `HEAD` 必须仍然是上游原始标签提交。若已在临时仓库创建过提交，需重新从原始标签建立对照，避免丢掉先前的功能。新版本出现额外上游文件时，以行为检查为准，不要求文件总数不变。
+
+### 验证和交付
+
+在 `$tmp/verify` 执行 [工作流](../../.github/workflows/cdn-fallback.yml) 中验证步骤的全部 Cargo 测试。每个过滤器都要实际命中测试。上游改名时同步更新过滤器和通过数量。以下命令用于补充验证，范围按本次变更选择。
+
+```bash
+cd "$tmp/verify"
+cargo fmt --all -- --check
+cargo clippy --locked -p srec-processors -p srec-pipeline --all-targets -- -D warnings
+cargo test --locked -p srec-pipeline -p srec-processors -p srec-sqlite --lib
+cargo test --locked -p rust-srec --test e2e --features tls-native-fallback -- execute_category the_processor_list_declares a_step_left_without_inputs execute_steps_settle
+# 本项需要 ffprobe 以及带 libx264、subtitles 滤镜的 ffmpeg
+cargo test --locked -p srec-processors --lib burnin_source_rate_produces_mp4_and_keeps_paired_inputs -- --ignored
+cd rust-srec/frontend
+corepack pnpm install --frozen-lockfile
+corepack pnpm fmt:check
+corepack pnpm lint
+corepack pnpm typecheck
+corepack pnpm test --maxWorkers=1 browser-title.test.tsx preset-editors.test.tsx job-progress.test.ts pipeline-outcome.test.ts file-flow.test.ts
+```
+
+验收通过后再替换维护仓库中的补丁。只更新本次相关文件。
+
+```bash
+cd "$repo"
+cp "$tmp/next.patch" "$patch"
+git diff --stat
+git diff --check
+git status --short --branch
+```
+
+合入维护版 `main` 前确认远端提交没有分叉。推送后在 [Actions](https://github.com/MilkyLan/rust-srec/actions/workflows/cdn-fallback.yml) 核对实际选中的上游版本、补丁校验、回归测试、两个镜像和四个标签的摘要。若仅后端构建成功，先检查两张镜像是否来自同一维护版提交，避免混用。记录维护版 SHA、上游 SHA 和两个镜像摘要，按 [部署说明](README.md) 单独安排升级。

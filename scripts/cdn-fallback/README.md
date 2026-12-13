@@ -1,5 +1,7 @@
 # Douyin CDN fallback image
 
+See the [upstream adaptation guide (中文)](UPSTREAM.md) for the full change list, compatibility checks, and patch regeneration steps.
+
 The [GitHub Actions workflow](../../.github/workflows/cdn-fallback.yml) follows stable `rust-srec-vX.Y.Z` releases from `hua0512/rust-srec`. The recorder and web frontend images use the same upstream release tag and target `linux/amd64`. Both images carry `X.Y.Z-cdn-fallback` and `latest` tags. The upstream `main` branch and `dev` image may include changes made after that tag, even when the program reports the same version number.
 
 The scheduled workflow checks once a day and skips publishing when both `latest` tags already match the current versioned images. It also runs on manual dispatch and on pushes to the fork's `main` branch that touch the workflow or files in this directory.
