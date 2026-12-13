@@ -16,6 +16,12 @@ Blacklist entries containing `*` match the entire value, with each `*` standing 
 
 Each recording session keeps a list of the CDN hostnames seen across its live checks, including candidates excluded by stream selection. Select **CDN** in the top-right corner of the card to open the list in a popover. Results from Douyin retries carry the retry number, for example `try1：pull-flv-q13.douyincdn.com`. The same hostname can appear under more than one retry number. Sessions completed before this feature was installed show an empty list.
 
+## ASS burn-in
+
+The built-in x264 preset uses the first video stream's reported bitrate, with a default target ceiling of 21,000 kbps. If ffprobe cannot read the bitrate, the job logs a warning and uses the ceiling. The ceiling limits the target average bitrate. Short peaks can exceed it. Both source and fixed bitrate modes omit the automatic CRF option.
+
+On first startup, the recorder updates the built-in x264 preset if it has no saved rate control mode or explicit bitrate. It selects 13 encoder threads, the superfast preset, MP4 output with an empty suffix, and passthrough of the original video and subtitles. It keeps the font directory and respects later edits. For example, `clip.flv` produces `clip.mp4`. If the output would have the same name as its input, the recorder adds `_burnin` to protect the source.
+
 ## Install with Docker Compose
 
 Back up the database and Compose file before replacing an existing recorder. If the current recorder uses a development image, check the database compatibility described below first. Set both services' `image` values to the published fallback tag for the desired release. The Compose setting below targets upstream [`v0.9.1`](https://github.com/hua0512/rust-srec/releases/tag/rust-srec-v0.9.1) and can be used once both images have been published.

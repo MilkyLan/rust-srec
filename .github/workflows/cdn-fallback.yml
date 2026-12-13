@@ -144,6 +144,12 @@ jobs:
             cdn_hosts_migration_preserves_upstream_recording_sessions \
             | tee "$RUNNER_TEMP/cdn-hosts-migration-test.log"
           grep -F '1 passed; 0 failed;' "$RUNNER_TEMP/cdn-hosts-migration-test.log"
+          cargo test --locked -p srec-sqlite --lib burnin_preset_upgrade \
+            | tee "$RUNNER_TEMP/burnin-upgrade-test.log"
+          grep -F '1 passed; 0 failed;' "$RUNNER_TEMP/burnin-upgrade-test.log"
+          cargo test --locked -p srec-processors --lib -- burnin_bitrate_modes burnin_output_names \
+            | tee "$RUNNER_TEMP/burnin-processor-test.log"
+          grep -F '2 passed; 0 failed;' "$RUNNER_TEMP/burnin-processor-test.log"
           cargo clean
 
       - name: Build and publish the recorder image
