@@ -111,7 +111,7 @@ jobs:
           git diff --check
           printf 'revision=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-      - name: Verify Douyin fallback, bitrate parsing, CDN history, and database upgrades
+      - name: Verify CDN fallback, database upgrades, ASS burn-in, and command routing
         if: steps.check.outputs.run == 'true'
         working-directory: upstream
         env:
@@ -150,6 +150,13 @@ jobs:
           cargo test --locked -p srec-processors --lib -- burnin_bitrate_modes burnin_output_names \
             | tee "$RUNNER_TEMP/burnin-processor-test.log"
           grep -F '2 passed; 0 failed;' "$RUNNER_TEMP/burnin-processor-test.log"
+          cargo test --locked -p srec-pipeline --lib execute_category \
+            | tee "$RUNNER_TEMP/execute-category-tests.log"
+          grep -F '2 passed; 0 failed;' "$RUNNER_TEMP/execute-category-tests.log"
+          cargo test --locked -p rust-srec --test e2e --features tls-native-fallback \
+            -- execute_category_runs_commands_after_delete the_processor_list_declares \
+            | tee "$RUNNER_TEMP/execute-category-e2e.log"
+          grep -F '2 passed; 0 failed;' "$RUNNER_TEMP/execute-category-e2e.log"
           cargo clean
 
       - name: Build and publish the recorder image

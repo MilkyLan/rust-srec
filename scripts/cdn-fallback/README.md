@@ -22,6 +22,12 @@ The built-in x264 preset uses the first video stream's reported bitrate, with a 
 
 On first startup, the recorder updates the built-in x264 preset if it has no saved rate control mode or explicit bitrate. It selects 13 encoder threads, the superfast preset, MP4 output with an empty suffix, and passthrough of the original video and subtitles. It keeps the font directory and respects later edits. For example, `clip.flv` produces `clip.mp4`. If the output would have the same name as its input, the recorder adds `_burnin` to protect the source.
 
+## Command preset concurrency
+
+The **Run command** preset editor shows which concurrency limit applies. Choose **Upload** to share the upload limit with built-in upload tools, or **File Operations** or **Cleanup** to share the I/O limit. All other categories, uncategorized commands and inline commands use the CPU limit. Built-in processors keep their own limits.
+
+A workflow records the selected pool when the run is created. Changing a preset affects future runs. Retries and restarts keep the original assignment, including the CPU assignment for commands queued before this update.
+
 ## Install with Docker Compose
 
 Back up the database and Compose file before replacing an existing recorder. If the current recorder uses a development image, check the database compatibility described below first. Set both services' `image` values to the published fallback tag for the desired release. The Compose setting below targets upstream [`v0.9.1`](https://github.com/hua0512/rust-srec/releases/tag/rust-srec-v0.9.1) and can be used once both images have been published.
