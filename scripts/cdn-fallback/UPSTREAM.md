@@ -1,7 +1,7 @@
 # Rust-Srec 维护版上游适配手册
 
-本手册覆盖 MilkyLan/rust-srec 截至 `6c6957eb` 的累计功能。已验证基线为 [rust-srec-v0.9.1](https://github.com/hua0512/rust-srec/releases/tag/rust-srec-v0.9.1)，提交 `8c644f876529ee0d541d5ec2018c36b3e06469a3`。当前补丁涉及 65 个上游文件。升级后请更新基线、行为差异和验证记录。
-基线补丁 SHA-256 为 `cd56374ce78271d7de47d0b39f53e7f3c07f3cb4bbb1c3da0211cb0ffae31da0`。在相同标签上原样重建时可用 `cmp` 逐字节比对。
+本手册覆盖 MilkyLan/rust-srec 的累计功能。已验证基线为 [rust-srec-v0.9.1](https://github.com/hua0512/rust-srec/releases/tag/rust-srec-v0.9.1)，提交 `8c644f876529ee0d541d5ec2018c36b3e06469a3`。当前补丁涉及 76 个上游文件。升级后请更新基线、行为差异和验证记录。
+基线补丁 SHA-256 为 `352c0bcdc59eb392c0dd4f7cb98e59719b8cc9e1258212b14b0005426f319f11`。在相同标签上原样重建时可用 `cmp` 逐字节比对。
 
 
 **维护入口是 [douyin.patch](douyin.patch)。** 名称沿用早期版本，文件中同时包含前后端、数据库兼容逻辑、翻译、测试和双语更新日志。仓库根目录的源码来自较早的上游版本。直接修改那份源码不会进入此工作流构建的镜像。
@@ -62,6 +62,14 @@
 - `srec-pipeline/src/manager/dag.rs` 在解析命名预设时确定任务类型，把结果保存在本次工作流里。仅处理 `execute` 和 `command`。改分类影响新建运行，重试和恢复沿用原分配。旧队列中的普通命令继续用 CPU。无需新增数据库列。
 - `srec-processors/src/processors/execute.rs` 共用命令执行逻辑，`srec-pipeline/src/manager.rs` 按三个池注册实例，保持相同超时。每种任务只允许一个池领取。`dag_scheduler/creation.rs` 中的 `runs_without_inputs` 需要覆盖全部别名，否则删除、移动后没有输出的通知脚本会被跳过。
 - 处理器目录仍只展示一个 **运行命令**，新增任务类型作为别名。前端 `components/pipeline/constants.tsx` 解析别名，`presets/editor/preset-meta-fields.tsx` 按分类显示并发额度。检查任务详情、预设筛选、工作流验证、无输入执行、自动及手动重试、重启恢复和内置处理器不受分类影响。
+
+### 百度网盘循环清理
+
+- `srec-sqlite/src/lib.rs` 在迁移后用 `INSERT OR IGNORE` 添加 `preset-default-baidupcs-cleanup`。保留同名预设、用户编辑及现有上传配置。该步骤属于**清理**，使用上传并发额度，可在上一步无输出时执行。默认透传本地输入，关闭透传也不会删除本地文件。
+- 每次触发读取一次指定目录。若希望每场运行一次，可放在整场录制结束阶段。跨阶段不会自动等待所有排队的上传。如需严格等待指定上传成功，将其设为同一工作流中的上游依赖。上传路径应采用 `/rust-srec/{streamer}/%Y-%m-%d` 等按日分目录的格式。按月目录不参与清理。
+- 复用百度网盘上传的账号卡片、可执行文件、代理和重新登录机制。每个账号使用独立配置目录，也可直接指定服务器上的 `pcs_config.json` 绝对路径。两者留空时使用工具默认配置。登录、预览和执行应指向同一账号，切换账号后重新核对日志中的 UID 和候选目录。
+- `srec-processors/src/processors/baidupcs/cleanup.rs` 仅处理 `/rust-srec/` 下至少一层子目录内的直接日期子目录。识别有效的 `YYYY-MM-DD` 和 `YYYYMMDD`，同日两种格式只计一天。按日期从早到晚清理，默认保留最近 7 个录制日，单次最多删除 3 个录制日。每次重试重新计算。默认仅预览。关闭预览后会整目录删除，目录内其他文件也会被移除。
+- 升级时核对 BaiduPCS-Go 的 `who`、`ls -name` 和 `rm` 输出，特别是中文表头、总数、退出码为零的失败响应和删除回执。检查 `srec-pipeline` 的处理器注册、无输入执行、工作流预览和上传统计排除规则。上传与清理在同一实例内共享串行执行限制，其他服务器和外部工具不受该限制。前端应同步检查账号选择、路径、预览日志和下游文件流。
 
 ## 3. 适配新版上游
 
