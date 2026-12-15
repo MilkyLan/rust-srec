@@ -5644,10 +5644,10 @@ index 101595f8d53cc76d40397549de085ad9ec53c202..8c76e0dd0cd1b84081dfc543ac90fce7
          ProcessorOutput::scrubbed(result, &scrubber)
 diff --git a/rust-srec/crates/srec-processors/src/processors/baidupcs/cleanup.rs b/rust-srec/crates/srec-processors/src/processors/baidupcs/cleanup.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..5480d52f9af6647dde5a46a9b15c8a2377cb990a
+index 0000000000000000000000000000000000000000..83076946cca40cb9cf303c8933284946b16f3ac4
 --- /dev/null
 +++ b/rust-srec/crates/srec-processors/src/processors/baidupcs/cleanup.rs
-@@ -0,0 +1,438 @@
+@@ -0,0 +1,440 @@
 +use std::collections::BTreeMap;
 +use std::time::{Duration, Instant};
 +
@@ -5820,12 +5820,12 @@ index 0000000000000000000000000000000000000000..5480d52f9af6647dde5a46a9b15c8a23
 +    async fn clean(
 +        &self,
 +        c: Cleanup,
++        remote: String,
 +        input: &ProcessorInput,
 +        ctx: &ProcessorContext,
 +        mut job: BaiduPcsJob<'_>,
 +    ) -> Result<ProcessorOutput> {
 +        let start = Instant::now();
-+        let remote = parent(&c.remote_dir, input.streamer_name.as_deref())?;
 +        let (lease, uid) = job.begin_attempt(0, ctx).await?;
 +        let uid = uid.ok_or_else(|| Validation("Cannot verify Baidu Netdisk account".into()))?;
 +        let dir = job.config.config_dir.as_deref();
@@ -5915,6 +5915,7 @@ index 0000000000000000000000000000000000000000..5480d52f9af6647dde5a46a9b15c8a23
 +        ctx: &ProcessorContext,
 +    ) -> Result<ProcessorOutput> {
 +        let c: Cleanup = parse_config_strict(input.config.as_deref(), "baidupcs_cleanup")?;
++        let remote = parent(&c.remote_dir, input.streamer_name.as_deref())?;
 +        let backup = self.0.backup(input).await?;
 +        let config = BaiduPcsConfig {
 +            binary_path: c.binary_path.clone(),
@@ -5932,7 +5933,8 @@ index 0000000000000000000000000000000000000000..5480d52f9af6647dde5a46a9b15c8a23
 +            expected_uid: backup.map(|account| account.uid),
 +        };
 +        ProcessorOutput::scrubbed(
-+            self.clean(c, input, &ctx.scrubbing(&scrubber), job).await,
++            self.clean(c, remote, input, &ctx.scrubbing(&scrubber), job)
++                .await,
 +            &scrubber,
 +        )
 +    }
