@@ -1,7 +1,7 @@
 # Rust-Srec 维护版上游适配手册
 
 本手册覆盖 MilkyLan/rust-srec 的累计功能。已验证基线为 [rust-srec-v0.9.1](https://github.com/hua0512/rust-srec/releases/tag/rust-srec-v0.9.1)，提交 `8c644f876529ee0d541d5ec2018c36b3e06469a3`。当前补丁涉及 130 个上游文件。升级后请更新基线、行为差异和验证记录。
-基线补丁 SHA-256 为 `14ff08929b2bd6fc6b846a6ddeae2cedbde15704663015d7936f18fed45f433b`。在相同标签上原样重建时可用 `cmp` 逐字节比对。
+基线补丁 SHA-256 为 `51eff1c3242c609cef7db0f133dc182e790e44a378426eda0df9f7ce57982f8e`。在相同标签上原样重建时可用 `cmp` 逐字节比对。
 
 
 **维护入口是 [douyin.patch](douyin.patch)。** 名称沿用早期版本，文件中同时包含前后端、数据库兼容逻辑、翻译、测试和双语更新日志。仓库根目录的源码来自较早的上游版本。直接修改那份源码不会进入此工作流构建的镜像。
@@ -70,7 +70,7 @@
 - 上传与清理都使用 BaiduPCS-Go 默认配置，容器内为 `/app/config/BaiduPCS-Go/pcs_config.json`。应用内同一实例的任务串行执行，切换前持有独占锁，执行 `su UID` 后用 `who` 校验，再降级为读锁保护执行过程。不能仅根据退出码判断切换成功。每次删除前再次确认 UID。
 - `srec-processors/src/processors/baidupcs/cleanup.rs` 仅处理 `/rust-srec/` 下至少一层子目录内的直接日期子目录。识别有效的 `YYYY-MM-DD` 和 `YYYYMMDD`，同日两种格式只计一天。按日期从早到晚清理，默认保留最近 7 个录制日，单次最多删除 3 个录制日。每次重试重新计算。默认仅预览。关闭预览后会整目录删除，目录内其他文件也会被移除。
 - **投稿及备份** 的默认行、分组、未分组主播通过原有齿轮弹窗编辑 `backup_path`。后端从同一份数据库快照读取账号和路径，组内只查分组，未入组只查个人。路径为空时查无成员的默认行，再回退到各自预设。默认路径不批量写入个人配置。上传使用原预设的时间基准，路径覆盖任务输出目录。
-- 自定义路径的循环清理只接受 `/rust-srec/` 下末级为 `%Y%m%d` 或 `%Y-%m-%d` 的模板，分组和默认路径还要求 `{streamer}` 或 `{streamer_id}` 独占一级目录。个人路径可用固定目录。无法安全解析时拒绝清理，不能回退到另一个目录。升级时运行 `cargo test --locked -p srec-processors -p srec-pipeline --lib -- baidupcs netdisk backup_group`。
+- 自定义路径的循环清理只接受 `/rust-srec/` 下末级为 `%Y%m%d` 或 `%Y-%m-%d` 的模板，分组或默认路径可用独占一级目录的 `{streamer}` 或 `{streamer_id}`。没有占位符时，需有一级目录名与当前分组名或同组有效主播名完全一致，不匹配根目录和日期层。个人路径可用固定目录。共享目录串行清理，保留天数按目录内的录制日计算。路径校验失败时记录警告，按透传设置成功结束，不执行网盘命令。账号、列表或删除回执异常仍然报错。升级时运行 `cargo test --locked -p srec-processors -p srec-pipeline --lib -- baidupcs netdisk backup_group`。
 - 清理任务先读取路径设置并校验远端目录，再探测账号和调用 BaiduPCS-Go。无输入或未安装工具时也必须拒绝清理根目录。
 - 升级时核对 BaiduPCS-Go 的 `who`、`ls -name` 和 `rm` 输出，特别是中文表头、总数、退出码为零的失败响应和删除回执。检查 `srec-pipeline` 的处理器注册、无输入执行、工作流预览和上传统计排除规则。上传与清理在同一实例内共享串行执行限制，其他服务器和外部工具不受该限制。前端应同步检查账号选择、路径、预览日志和下游文件流。
 
