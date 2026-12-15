@@ -1,7 +1,7 @@
 # Rust-Srec 维护版上游适配手册
 
-本手册覆盖 MilkyLan/rust-srec 的累计功能。已验证基线为 [rust-srec-v0.9.1](https://github.com/hua0512/rust-srec/releases/tag/rust-srec-v0.9.1)，提交 `8c644f876529ee0d541d5ec2018c36b3e06469a3`。当前补丁涉及 122 个上游文件。升级后请更新基线、行为差异和验证记录。
-基线补丁 SHA-256 为 `9e30c7def8bb8abbf837a5ba4520bbd03999c2339dbb270b9f76ee63beb12e92`。在相同标签上原样重建时可用 `cmp` 逐字节比对。
+本手册覆盖 MilkyLan/rust-srec 的累计功能。已验证基线为 [rust-srec-v0.9.1](https://github.com/hua0512/rust-srec/releases/tag/rust-srec-v0.9.1)，提交 `8c644f876529ee0d541d5ec2018c36b3e06469a3`。当前补丁涉及 128 个上游文件。升级后请更新基线、行为差异和验证记录。
+基线补丁 SHA-256 为 `17cdf2898c299089bb136855c2b50671b001e1b1ea1cb52be9069607f3deb0dc`。在相同标签上原样重建时可用 `cmp` 逐字节比对。
 
 
 **维护入口是 [douyin.patch](douyin.patch)。** 名称沿用早期版本，文件中同时包含前后端、数据库兼容逻辑、翻译、测试和双语更新日志。仓库根目录的源码来自较早的上游版本。直接修改那份源码不会进入此工作流构建的镜像。
@@ -67,7 +67,7 @@
 
 - `srec-sqlite/src/lib.rs` 在迁移后用 `INSERT OR IGNORE` 添加 `preset-default-baidupcs-cleanup`。保留同名预设、用户编辑及现有上传配置。该步骤属于**清理**，使用上传并发额度，可在上一步无输出时执行。默认透传本地输入，关闭透传也不会删除本地文件。
 - 每次触发读取一次指定目录。若希望每场运行一次，可放在整场录制结束阶段。跨阶段不会自动等待所有排队的上传。如需严格等待指定上传成功，将其设为同一工作流中的上游依赖。上传路径应采用 `/rust-srec/{streamer}/%Y-%m-%d` 等按日分目录的格式。按月目录不参与清理。
-- 复用百度网盘上传的账号卡片、可执行文件、代理和重新登录机制。每个账号使用独立配置目录，也可直接指定服务器上的 `pcs_config.json` 绝对路径。两者留空时使用工具默认配置。登录、预览和执行应指向同一账号，切换账号后重新核对日志中的 UID 和候选目录。
+- 上传与清理都使用 BaiduPCS-Go 默认配置，容器内为 `/app/config/BaiduPCS-Go/pcs_config.json`。应用内同一实例的任务串行执行，切换前持有独占锁，执行 `su UID` 后用 `who` 校验，再降级为读锁保护执行过程。不能仅根据退出码判断切换成功。每次删除前再次确认 UID。
 - `srec-processors/src/processors/baidupcs/cleanup.rs` 仅处理 `/rust-srec/` 下至少一层子目录内的直接日期子目录。识别有效的 `YYYY-MM-DD` 和 `YYYYMMDD`，同日两种格式只计一天。按日期从早到晚清理，默认保留最近 7 个录制日，单次最多删除 3 个录制日。每次重试重新计算。默认仅预览。关闭预览后会整目录删除，目录内其他文件也会被移除。
 - 升级时核对 BaiduPCS-Go 的 `who`、`ls -name` 和 `rm` 输出，特别是中文表头、总数、退出码为零的失败响应和删除回执。检查 `srec-pipeline` 的处理器注册、无输入执行、工作流预览和上传统计排除规则。上传与清理在同一实例内共享串行执行限制，其他服务器和外部工具不受该限制。前端应同步检查账号选择、路径、预览日志和下游文件流。
 
@@ -79,8 +79,8 @@
 - `BILIUP_CONFIG_DIR=/app/config/biliup` 用于导入旧版登录 JSON。首次使用投稿账号和打开或刷新账号列表时扫描。保留原文件，导入后可另行备份移走。按 DedeUserID 匹配已有平台账号，文件不会覆盖同 UID 的平台凭据。扫码重新登录会按 UID 更新凭据，保留标签、启用状态、代理和录制关联。分组和主播继续绑定 UID。
 - `srec-pipeline/src/biliup/accounts.rs` 通过录制服务共用的 CredentialProfileRepository 读写 `credential_profiles`。只列出启用且有完整 Cookie 和双令牌的 B 站账号，同一 UID 只显示最近更新的可用记录。旧表 `bili_accounts` 的空路径表示已导入，空路径加空名称表示仅隐藏投稿入口，扫码可恢复。移除不影响录制。每次执行 biliup 前生成 BiliTV 临时 JSON，退出后按原生版本检查回写刷新结果，再清理文件。升级需核对 CLI 的 LoginInfo、TokenInfo、刷新文件行为和平台账号更新通知。
 - 更新上游时检查 `srec-sqlite/src/models/job_preset.rs` 的 `VALID_PROCESSORS` 同时包含 `baidupcs_cleanup` 和 `biliup`。内置预设由 SQL 写入，只有走创建和更新 API 才会触发此项校验。运行 `cargo test --locked -p rust-srec --test e2e -- job_presets_resolve_by_exact_name_and_validate_their_writes` 覆盖这两种预设的新增及更新。
-- **投稿及备份** 共用主播与分组。百度网盘页复用 BaiduPCS-Go 登录、状态和退出接口，登记时以服务端 who 的 UID 为准。`baidu_backup_accounts` 仅存 UID、名称和独立配置目录，登录凭据仍由原工具管理。留空使用默认目录。已分配的账号需先解除绑定才能移除，移除不会退出工具登录。
-- `srec-pipeline/src/biliup/backup.rs` 以录制会话和主播 ID 解析 `backup_account`。组内使用组设置，未入组使用个人设置，两者都可选沿用预设。上传和循环清理共用选择规则。绑定后优先使用账号目录，每次操作前比对登录 UID，不匹配则停止。升级时核对处理器注册、重试与自动登录、清理预览和实际清理路径。
+- **投稿及备份** 共用主播与分组。百度网盘页从默认配置读取账号名、UID 和当前账号标记。新增登录合并到共享配置，保留全局上传参数。旧表 `baidu_backup_accounts` 只用于把已记住的登录记录从目录键迁移到 `baidupcs:uid:<UID>`。旧独立目录不会自动合并或删除，未出现在默认配置中的账号需重新登录。
+- `srec-pipeline/src/biliup/backup.rs` 以录制会话和主播 ID 解析 `backup_account`。组内使用组设置，未入组使用个人设置。未指定时仅允许自动使用唯一账号。升级时核对处理器注册、队列互斥、重试与自动登录、清理预览及实际清理路径。
 - 投稿列表以 BV 号分页并聚合录制会话、主播与已完成分 P 数。未获 BV 号的稿件按内部稿件标识分别展示。会话详情保留合集和投稿记录操作。
 - 在 **投稿及备份** 下分别管理账号、主播分组和投稿记录。分组页按名称或直播间地址搜索并多选成员，核对后保存。主播编辑页的分组选择会单独立即保存。将登录 JSON 放入账号目录后重新扫描即可导入。
 - 所有投稿步骤按录制主播 ID 在 `srec-pipeline/src/biliup/groups.rs` 查找全局分组。组内可覆盖账号、标题模板、分区、标签、合集、水印和免推送。同一主播只能属于一个组。已入组时只能在分组中设置账号，未入组时可以在主播列表指定已保存的账号。退组后恢复已保存的个人设置。未设置或缺失账号时停止投稿，不从上传步骤继承账号或文件路径。按组按日的稿件标识包含账号 UID、固定组 ID、录制日期和版本，未分组时使用主播 ID。改名不会创建新稿。换账号、调组或切换合并规则前请检查在途任务和已有投稿，停用同一批文件的旧投稿步骤。历史稿件保留原账号 UID 和组名。
