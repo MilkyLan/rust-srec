@@ -1,7 +1,7 @@
 # Rust-Srec 维护版上游适配手册
 
-本手册覆盖 MilkyLan/rust-srec 的累计功能。已验证基线为 [rust-srec-v0.9.1](https://github.com/hua0512/rust-srec/releases/tag/rust-srec-v0.9.1)，提交 `8c644f876529ee0d541d5ec2018c36b3e06469a3`。当前补丁涉及 76 个上游文件。升级后请更新基线、行为差异和验证记录。
-基线补丁 SHA-256 为 `352c0bcdc59eb392c0dd4f7cb98e59719b8cc9e1258212b14b0005426f319f11`。在相同标签上原样重建时可用 `cmp` 逐字节比对。
+本手册覆盖 MilkyLan/rust-srec 的累计功能。已验证基线为 [rust-srec-v0.9.1](https://github.com/hua0512/rust-srec/releases/tag/rust-srec-v0.9.1)，提交 `8c644f876529ee0d541d5ec2018c36b3e06469a3`。当前补丁涉及 113 个上游文件。升级后请更新基线、行为差异和验证记录。
+基线补丁 SHA-256 为 `a3e62ff3c14abcbc78723158bc852d8d761003c98f5a259a0b8b3488acd6ed03`。在相同标签上原样重建时可用 `cmp` 逐字节比对。
 
 
 **维护入口是 [douyin.patch](douyin.patch)。** 名称沿用早期版本，文件中同时包含前后端、数据库兼容逻辑、翻译、测试和双语更新日志。仓库根目录的源码来自较早的上游版本。直接修改那份源码不会进入此工作流构建的镜像。
@@ -70,6 +70,22 @@
 - 复用百度网盘上传的账号卡片、可执行文件、代理和重新登录机制。每个账号使用独立配置目录，也可直接指定服务器上的 `pcs_config.json` 绝对路径。两者留空时使用工具默认配置。登录、预览和执行应指向同一账号，切换账号后重新核对日志中的 UID 和候选目录。
 - `srec-processors/src/processors/baidupcs/cleanup.rs` 仅处理 `/rust-srec/` 下至少一层子目录内的直接日期子目录。识别有效的 `YYYY-MM-DD` 和 `YYYYMMDD`，同日两种格式只计一天。按日期从早到晚清理，默认保留最近 7 个录制日，单次最多删除 3 个录制日。每次重试重新计算。默认仅预览。关闭预览后会整目录删除，目录内其他文件也会被移除。
 - 升级时核对 BaiduPCS-Go 的 `who`、`ls -name` 和 `rm` 输出，特别是中文表头、总数、退出码为零的失败响应和删除回执。检查 `srec-pipeline` 的处理器注册、无输入执行、工作流预览和上传统计排除规则。上传与清理在同一实例内共享串行执行限制，其他服务器和外部工具不受该限制。前端应同步检查账号选择、路径、预览日志和下游文件流。
+
+### B 站投稿
+
+- 在 `src/lib/menu-list.ts` 将投稿管理、操作预设和处理任务提升为一级菜单。网址仍在 `/pipeline/` 下，升级时同步核对 `src/components/layout/site-header.tsx` 的面包屑和侧边栏高亮。分组列表和主播列表由 `src/components/pipeline/presets/processors/biliup-tables.tsx` 渲染，复用同一份表单数据。点击分组成员单元格即可关联直播间，操作列可编辑组内投稿设置。主播列表通过项目的 Select 组件直接选择所属分组和投稿账号。未入组时用操作列设置合集、分区、标题、标签、水印和免打扰，和分组共用设置面板。入组后个人设置暂停生效且无法单独修改，退组后恢复，底部统一保存。回归测试包括 `menu-list.test.ts` 和 `biliup-groups.test.tsx`。
+
+- 在上传分类中编辑 **上传至哔哩哔哩** 或复制预设。配置导入读取单个预设的 JSON 对象。在投稿管理的账号列表扫码、重新扫描账号或检查登录。后端 Dockerfile 将 biliup-cli 1.3.8 安装到 `/usr/local/bin/biliup`，升级时核对各架构 SHA-256 和 upload、append 的参数。非容器环境需将 biliup 加入 PATH。自动封面还需支持 drawtext 和 librsvg 的 FFmpeg、ffprobe 和中文字体，启用上传限速需要 trickle。容器中填写容器内路径。
+- 容器内 `BILIUP_CONFIG_DIR=/app/config/biliup`。升级前备份数据库，如有同名可执行文件先移走并修正旧脚本路径。复制登录 JSON 到该目录，限制读写权限。按旧文件中的 DedeUserID 核对分组和个人设置，重新选择对应 UID。先前依赖默认账号的条目需要显式设置。账号接口不再支持登记服务器路径。
+- `srec-pipeline/src/biliup/accounts.rs` 每次查询重新扫描目录，排除符号链接、无效登录文件和冲突的身份信息。同一 UID 只保留一份有效 JSON。列表展示不代表登录有效，使用检查登录核实。移除账号会将文件改为 .disabled 后缀。上传和重试按 UID 找回当前文件，数据库中原有路径不作为读取依据。
+- 在 **B 站投稿管理** 下分别管理账号、主播分组和投稿记录。分组页按名称或直播间地址搜索并多选成员，核对后保存。主播编辑页的分组选择会单独立即保存。投稿管理不提供分组或账号文件导入。登录 JSON 放入账号目录后重新扫描。
+- 所有投稿步骤按录制主播 ID 在 `srec-pipeline/src/biliup/groups.rs` 查找全局分组。组内可覆盖账号、标题模板、分区、标签、合集、水印和免推送。同一主播只能属于一个组。已入组时只能在分组中设置账号，未入组时可以在主播列表指定已保存的账号。退组后恢复已保存的个人设置。未设置或缺失账号时停止投稿，不从上传步骤继承账号或文件路径。按组按日的稿件标识包含账号 UID、固定组 ID、录制日期和版本，未分组时使用主播 ID。改名不会创建新稿。换账号、调组或切换合并规则前请检查在途任务和已有投稿，停用同一批文件的旧投稿步骤。历史稿件保留原账号 UID 和组名。
+- `migrations/20261214183000_bili_upload_groups.sql` 创建 `bili_upload_groups` 和 `bili_upload_group_members`，关联 `job_presets.id` 与 `streamers.id`。旧投稿预设中按名称保存的成员在升级时迁移。重复或缺失的名字保留在未匹配列表，避免误选账号。后续迁移 `20261215100000_global_bili_groups.sql` 保留组 ID，解除预设外键，增加 `bili_streamer_accounts` 保存个人账号。迁移 `20261215110000_bili_streamer_settings.sql` 将个人账号 UID 转入 `bili_streamer_settings`，可按主播保存额外投稿设置，不导入旧文件路径。跨预设同名组追加组 ID，重复归属的主播需手动确认后再投稿。删除预设不影响分组，物理删除主播会解除成员关联并清除其个人设置。升级前备份整个 SQLite 数据库。迁移已应用后不要修改原文件，后续调整使用新迁移，并核对上游的迁移版本和外键。
+- 自动模式将 FLV 分到清屏版、MP4 分到弹幕版。若原片和压制结果都是 MP4，请用文件名正则或在各自的工作流分支固定版本。按组按日追加时，用会话开始时间计算日期，默认上海时区。首投使用标题等元数据，追加只指定稿件和传输选项。默认保留本地文件。
+- 仅在明确填入基础合集 ID 后管理合集。没有年份后缀的基础合集会改为当年名称，跨年时可创建新合集。按录制日期分节，1 至 8 月每月一节，9 至 10 月和 11 至 12 月各一节。加入后读取章节核对。合集失败在会话概览中单独重试。若投稿结果不明，先到创作中心核对具体分 P，已存在时填写 BVID，确认未投稿时再解除阻止并重试工作流。
+- 默认预设 ID 为 `preset-default-upload-biliup`，处理器 `biliup` 使用上传任务池。通用参数保存在 `job_presets.config`，分组在独立表中保存。内联步骤也按全局分组和个人设置覆盖自身的通用参数。`srec-sqlite/src/biliup.sql` 幂等创建 `bili_accounts`、`bili_submissions`、`bili_submission_parts`、`bili_season_tasks`，分别记录账号索引、稿件、分段和合集状态。备份数据库时一并备份状态目录中的 `biliup/` 和外部账号文件。移除账号索引后文件仍保留。
+- `srec-pipeline/src/biliup/store.rs` 只依据内置投稿表去重和追加分 P。切换前停用旧脚本并核对在途任务，避免重复上传或同一天创建多个稿件。旧记录留在数据库中，内置投稿不读取这些记录。
+- 升级核对 `srec-api/src/api/routes/biliup.rs` 权限、平台扫码响应、biliup 返回的 BVID 和创作中心合集接口。前端入口包括 `routes/_authed/_dashboard/pipeline/biliup.lazy.tsx`、`components/pipeline/biliup-groups.tsx`、`components/pipeline/presets/processors/biliup-config-form.tsx` 和 `components/sessions/biliup-history.tsx`。运行 `cargo test --locked -p srec-pipeline --lib biliup` 和 `cargo test --locked -p srec-sqlite --lib`。在设置了 COVER_FONT 和 COVER_VIDEO 绝对路径的环境执行前一条命令并追加 `-- --include-ignored`，可用真实 FFmpeg 测试两种封面。模拟命令测试不向 B 站提交视频。
 
 ## 3. 适配新版上游
 
