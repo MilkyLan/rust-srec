@@ -1,7 +1,7 @@
 # Rust-Srec 维护版上游适配手册
 
-本手册覆盖 MilkyLan/rust-srec 的累计功能。已验证基线为 [rust-srec-v0.9.1](https://github.com/hua0512/rust-srec/releases/tag/rust-srec-v0.9.1)，提交 `8c644f876529ee0d541d5ec2018c36b3e06469a3`。当前补丁涉及 128 个上游文件。升级后请更新基线、行为差异和验证记录。
-基线补丁 SHA-256 为 `17cdf2898c299089bb136855c2b50671b001e1b1ea1cb52be9069607f3deb0dc`。在相同标签上原样重建时可用 `cmp` 逐字节比对。
+本手册覆盖 MilkyLan/rust-srec 的累计功能。已验证基线为 [rust-srec-v0.9.1](https://github.com/hua0512/rust-srec/releases/tag/rust-srec-v0.9.1)，提交 `8c644f876529ee0d541d5ec2018c36b3e06469a3`。当前补丁涉及 130 个上游文件。升级后请更新基线、行为差异和验证记录。
+基线补丁 SHA-256 为 `6cca75c01a62fb0804e324c0569376dc8aac0dbd4c2b1ba34ca9419cc425d7df`。在相同标签上原样重建时可用 `cmp` 逐字节比对。
 
 
 **维护入口是 [douyin.patch](douyin.patch)。** 名称沿用早期版本，文件中同时包含前后端、数据库兼容逻辑、翻译、测试和双语更新日志。仓库根目录的源码来自较早的上游版本。直接修改那份源码不会进入此工作流构建的镜像。
@@ -75,13 +75,14 @@
 
 - 在 `src/lib/menu-list.ts` 将投稿及备份、操作预设和处理任务提升为一级菜单。网址仍在 `/pipeline/` 下，升级时同步核对 `src/components/layout/site-header.tsx` 的面包屑和侧边栏高亮。分组列表和主播列表由 `src/components/pipeline/presets/processors/biliup-tables.tsx` 渲染，复用同一份表单数据。点击分组成员单元格即可关联直播间，操作列可编辑组内投稿设置。主播列表通过项目的 Select 组件直接选择所属分组和投稿账号。未入组时用操作列设置合集、分区、标题、标签、水印和免打扰，和分组共用设置面板。入组后个人设置暂停生效且无法单独修改，退组后恢复，底部统一保存。回归测试包括 `menu-list.test.ts` 和 `biliup-groups.test.tsx`。
 
-- 在上传分类中编辑 **上传至哔哩哔哩** 或复制预设。配置导入读取单个预设的 JSON 对象。在投稿及备份的 B站账号页扫码、重新扫描账号或检查登录。后端 Dockerfile 将 biliup-cli 1.3.8 安装到 `/usr/local/bin/biliup`，升级时核对各架构 SHA-256 和 upload、append 的参数。非容器环境需将 biliup 加入 PATH。自动封面还需支持 drawtext 和 librsvg 的 FFmpeg、ffprobe 和中文字体，启用上传限速需要 trickle。容器中填写容器内路径。
+- 在上传分类中编辑 **上传 (哔哩哔哩)** 或复制预设。在投稿及备份的 B站账号页扫码、重新扫描账号或检查登录。后端 Dockerfile 将 biliup-cli 1.3.8 安装到 `/usr/local/bin/biliup`，升级时核对各架构 SHA-256 和 upload、append 的参数。非容器环境需将 biliup 加入 PATH。自动封面还需支持 drawtext 和 librsvg 的 FFmpeg、ffprobe 和中文字体，启用上传限速需要 trickle。容器中填写容器内路径。
 - `BILIUP_CONFIG_DIR=/app/config/biliup` 用于导入旧版登录 JSON。首次使用投稿账号和打开或刷新账号列表时扫描。保留原文件，导入后可另行备份移走。按 DedeUserID 匹配已有平台账号，文件不会覆盖同 UID 的平台凭据。扫码重新登录会按 UID 更新凭据，保留标签、启用状态、代理和录制关联。分组和主播继续绑定 UID。
 - `srec-pipeline/src/biliup/accounts.rs` 通过录制服务共用的 CredentialProfileRepository 读写 `credential_profiles`。只列出启用且有完整 Cookie 和双令牌的 B 站账号，同一 UID 只显示最近更新的可用记录。旧表 `bili_accounts` 的空路径表示已导入，空路径加空名称表示仅隐藏投稿入口，扫码可恢复。移除不影响录制。每次执行 biliup 前生成 BiliTV 临时 JSON，退出后按原生版本检查回写刷新结果，再清理文件。升级需核对 CLI 的 LoginInfo、TokenInfo、刷新文件行为和平台账号更新通知。
 - 更新上游时检查 `srec-sqlite/src/models/job_preset.rs` 的 `VALID_PROCESSORS` 同时包含 `baidupcs_cleanup` 和 `biliup`。内置预设由 SQL 写入，只有走创建和更新 API 才会触发此项校验。运行 `cargo test --locked -p rust-srec --test e2e -- job_presets_resolve_by_exact_name_and_validate_their_writes` 覆盖这两种预设的新增及更新。
 - **投稿及备份** 共用主播与分组。百度网盘页从默认配置读取账号名、UID 和当前账号标记。新增登录合并到共享配置，保留全局上传参数。旧表 `baidu_backup_accounts` 只用于把已记住的登录记录从目录键迁移到 `baidupcs:uid:<UID>`。旧独立目录不会自动合并或删除，未出现在默认配置中的账号需重新登录。
 - `srec-pipeline/src/biliup/backup.rs` 以录制会话和主播 ID 解析 `backup_account`。组内使用组设置，未入组使用个人设置。未指定时仅允许自动使用唯一账号。升级时核对处理器注册、队列互斥、重试与自动登录、清理预览及实际清理路径。
 - 投稿列表以 BV 号分页并聚合录制会话、主播与已完成分 P 数。未获 BV 号的稿件按内部稿件标识分别展示。会话详情保留合集和投稿记录操作。
+- 主播与分组的默认行共用没有成员的专用分组 `@rust-srec/default-accounts/v1`。前端 `biliup-defaults.ts` 将继承的 UID 记录在该行的 `tag` 中，并在同一保存请求内写入实际账号。保留手动选择及离组前的个人配置。网页新建主播后会单独应用默认账号。直接调用后端创建主播需另外保存账号。升级时验证同值显式选择、切换默认、移出分组和并发保存。
 - 在 **投稿及备份** 下分别管理账号、主播分组和投稿记录。分组页按名称或直播间地址搜索并多选成员，核对后保存。主播编辑页的分组选择会单独立即保存。将登录 JSON 放入账号目录后重新扫描即可导入。
 - 所有投稿步骤按录制主播 ID 在 `srec-pipeline/src/biliup/groups.rs` 查找全局分组。组内可覆盖账号、标题模板、分区、标签、合集、水印和免推送。同一主播只能属于一个组。已入组时只能在分组中设置账号，未入组时可以在主播列表指定已保存的账号。退组后恢复已保存的个人设置。未设置或缺失账号时停止投稿，不从上传步骤继承账号或文件路径。按组按日的稿件标识包含账号 UID、固定组 ID、录制日期和版本，未分组时使用主播 ID。改名不会创建新稿。换账号、调组或切换合并规则前请检查在途任务和已有投稿，停用同一批文件的旧投稿步骤。历史稿件保留原账号 UID 和组名。
 - `migrations/20261214183000_bili_upload_groups.sql` 创建 `bili_upload_groups` 和 `bili_upload_group_members`，关联 `job_presets.id` 与 `streamers.id`。旧投稿预设中按名称保存的成员在升级时迁移。重复或缺失的名字保留在未匹配列表，避免误选账号。后续迁移 `20261215100000_global_bili_groups.sql` 保留组 ID，解除预设外键，增加 `bili_streamer_accounts` 保存个人账号。迁移 `20261215110000_bili_streamer_settings.sql` 将个人账号 UID 转入 `bili_streamer_settings`，可按主播保存额外投稿设置，不导入旧文件路径。跨预设同名组追加组 ID，重复归属的主播需手动确认后再投稿。删除预设不影响分组，物理删除主播会解除成员关联并清除其个人设置。升级前备份整个 SQLite 数据库。迁移已应用后不要修改原文件，后续调整使用新迁移，并核对上游的迁移版本和外键。
