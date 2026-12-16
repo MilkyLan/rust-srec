@@ -1,0 +1,3954 @@
+diff --git a/rust-srec/docs/en/release-notes/unreleased.md b/rust-srec/docs/en/release-notes/unreleased.md
+index 07b68aaaf76945b2faad5bd31b86a19c4a7f4140..80435ad832efda353800009f47a42042022652e1 100644
+--- a/rust-srec/docs/en/release-notes/unreleased.md
++++ b/rust-srec/docs/en/release-notes/unreleased.md
+@@ -2,4 +2,38 @@
+ 
+ ## `unreleased`
+ 
+-No staged changes yet for the next release.
++- In **Publishing and backups**, set separate default posting and backup accounts for groups and ungrouped streamers. Both lists start with your existing defaults. Explicit choices stay in place.
++
++- Baidu Netdisk cleanup now supports shared folders named exactly after the group or one of its streamers. Retention applies to the whole folder. If the path fails validation, cleanup logs a warning and skips deletion so later steps can continue.
++
++- In **Publishing and backups**, use the gear on the default row, a group or an ungrouped streamer to set a Baidu Netdisk upload path. Blank paths inherit the default, then the upload preset. Cleanup follows custom paths.
++
++- Set default posting and backup accounts in the first row of either list. Streamers added on the web inherit these accounts. Explicit selections stay fixed when defaults change. Click account labels in the group list to switch accounts. The streamer list now shows avatars.
++
++- Colored labels in the streamer list distinguish groups, posting accounts and backup accounts. Click a label to change it. A lock marks accounts managed by the group.
++
++- Baidu Netdisk detects account names and UIDs automatically. All accounts share upload settings without separate folders. A single account is selected automatically. With multiple accounts, choose one for each group or ungrouped streamer. Uploads and cleanup run in sequence and stop if account verification fails.
++
++- Fixed an invalid type error that prevented saving new or edited Baidu Netdisk cleanup and Bilibili upload presets.
++
++- Manage multiple Baidu Netdisk accounts in **Publishing and backups**. Publishing and backups share streamer groups. Ungrouped streamers can use individual accounts. Upload and cleanup use the same assigned backup account. The submission list groups sessions, streamers and completed parts by BV ID.
++
++- Retry failed or interrupted Bilibili submissions directly. Parts recorded as successful are skipped. Retrying may create duplicates if Bilibili accepted a part but the app did not record its success.
++
++- Open **Publishing and backups**, **Action presets** and **Jobs** directly from the sidebar.
++- On Linux, track Bilibili upload progress, speed and estimated time remaining in the upload panel. Job logs show new submissions, appended parts, BV IDs and collection results. After file transfer, wait for Bilibili to confirm the submission.
++- In **Publishing and backups**, create groups, select streamers in the members column and edit posting options for each row. Use the streamer list to move a streamer to another group. Both tables share unsaved changes.
++- Choose an account or group directly in the streamer list. Ungrouped streamers can have their own collection, category, title, tags, watermark and notification settings. Group settings take precedence until the streamer leaves.
++- All Bilibili upload presets share groups. Select a saved account for each group or ungrouped streamer. Leaving a group restores the individual setting.
++- The backend image includes biliup. Publishing and recording share Bilibili accounts in platform settings. Choose a local biliup JSON file or scan the top level of `config` and confirm each import. QR login and both import options open in dialogs. Bilibili verifies the UID and supplies the account name. Only enabled accounts with complete login details appear. Unlisting an account leaves recording unchanged.
++- Bilibili uploads use only built-in records to detect duplicates and append parts. Review videos sent by older scripts before switching to avoid uploading them twice.
++- The new **Bilibili upload** preset supports multiple accounts, separate clean and chat versions, and appending parts by recording day. Check submissions and retry collection updates in the recording session.
++
++- Use **Baidu Netdisk cleanup** to keep the latest recording dates per account and limit how many dates to remove per run. By default, you see a preview before anything is deleted.
++- Session cards now show the CDN hostnames found for each recording. Select **CDN** in the top-right corner of the card to open a popover with each hostname listed once.
++- The CDN blacklist accepts `*` as a wildcard. For example, `*26*` matches a CDN name containing `26`.
++- If a Douyin room has no available stream outside the CDN blacklist, the recorder retries every 10 seconds, up to five times. The recording's CDN list shows what each retry found. After the fifth retry, the recorder can use a blacklisted CDN.
++- Upgrading from an earlier CDN fallback image keeps recording sessions and their CDN history when opening the existing database.
++- Set a browser tab title under **Appearance & Language** to tell recording servers apart. Each site saves its own title in your browser.
++- The built-in H.264 chat burn-in preset now follows the source video bitrate up to 21,000 kbps. You can change the limit, set a fixed bitrate or use quality mode. Choose the output format, filename suffix and encoding thread count. A matching input and output name gets a suffix to protect the original.
++- Command presets now use the upload concurrency limit for **Upload** and the I/O limit for **File Operations** and **Cleanup**. Other categories use the CPU limit. The preset editor shows which limit applies.
+diff --git a/rust-srec/docs/zh/release-notes/unreleased.md b/rust-srec/docs/zh/release-notes/unreleased.md
+index b50875679680a7755bf07ba3d16966e51b173b4b..5c4ed5532a2268e1e81b9277ff71cfbf107e5683 100644
+--- a/rust-srec/docs/zh/release-notes/unreleased.md
++++ b/rust-srec/docs/zh/release-notes/unreleased.md
+@@ -2,4 +2,38 @@
+ 
+ ## `unreleased`
+ 
+-暂无下一个版本的待发布改动。
++- **投稿及备份**支持为分组和未分组主播分别设置默认投稿账号和备份账号。升级后两边沿用原默认值，已单独指定的账号保持不变。
++
++- 百度网盘循环清理支持分组共用目录。目录名需与分组名或同组主播名完全一致，保留天数按共用目录计算。路径校验未通过时会记录警告并跳过清理，后续步骤可继续运行。
++
++- 在**投稿及备份**中，点击默认行、分组或未分组主播旁的齿轮，即可设置百度网盘上传路径。留空时先用默认路径，再用上传预设。循环清理会跟随自定义路径。
++
++- 在主播和分组列表的首行设置默认投稿与备份账号。通过网页新增的主播自动使用默认账号，单独指定的账号不随默认值变化。分组可直接点击账号标签切换，主播列表显示主播头像。
++
++- 主播列表用彩色标签区分分组、投稿账号和备份账号。点击标签即可切换，带锁的账号由分组统一设置。
++
++- 百度网盘自动识别账号名和 UID，所有账号共用上传设置，无需填写配置目录。只有一个账号时自动使用，有多个账号时请为分组或未分组主播指定账号。上传和循环清理会排队执行，账号校验失败时停止。
++
++- 修复了新建或编辑百度网盘循环清理和 B 站投稿预设时提示类型无效、无法保存的问题。
++
++- **投稿及备份** 中可管理多个百度网盘账号。投稿与备份共用主播分组，未分组主播可单独指定账号。上传与循环清理使用同一备份账号。投稿列表按 BV 号汇总录制会话、主播和已完成分 P 数。
++
++- B 站投稿失败或中断后可直接重试，已成功的分 P 会自动跳过。若 B 站已收到投稿但本地未记录成功，重试可能重复投稿。
++
++- **投稿及备份**、**操作预设**和**处理任务**可从侧边栏直接打开。
++- Linux 上的 B 站投稿可在上传面板查看总进度、速度和预计剩余时间。任务日志列出分段、首投或追加结果、BV 号和合集状态。传输完成后仍需等待 B 站确认。
++- 在 **投稿及备份** 的分组里，可以新建分组、点击成员单元格关联主播、按行调整投稿设置。主播列表支持查看和更换所属分组。两张表共用未保存的修改。
++- 在主播列表中可直接选择投稿账号和所属分组。未入组主播可单独设置合集、分区、标题、标签、水印和免打扰，入组期间使用分组设置，退组后恢复个人设置。
++- 所有 B 站投稿预设共用分组。请为每个分组或未入组主播选择已保存的账号，退组后恢复个人设置。
++- 后端镜像已包含 biliup。投稿和录制共用平台设置中的 B 站账号。可在弹窗中扫码登录、选择本地 biliup JSON 文件或扫描 `config` 根目录后确认导入，系统向 B 站核对 UID 并获取账号昵称。投稿列表只显示已启用且登录信息完整的账号，移除不会影响录制。
++- B 站投稿只依据内置投稿记录去重和追加分 P。切换前请核对旧脚本已投的视频，避免重复投稿。
++- 新增 **B 站投稿**预设，支持多账号、清屏版与弹幕版分开投稿、按录制日期追加分 P。可在录制会话中查看投稿记录，单独重试加入合集。
++
++- 新增**百度网盘循环清理**预设。可按账号保留最近有录像的若干天，限制单次清理天数。默认仅预览待删除的日期目录。
++- 录制会话卡片现在可以查看该场录制发现的 CDN 域名。点击卡片右上角的 **CDN** 按钮，即可在气泡中查看去重后的域名。
++- CDN 黑名单支持 `*` 通配符。例如，`*26*` 可以屏蔽名称中含有 `26` 的 CDN 线路。
++- 抖音在黑名单外没有可用的线路时，每隔 10 秒重试一次，最多重试 5 次。录制的 CDN 列表会显示每次重试发现的线路。第 5 次重试后，可以使用黑名单内的线路录制。
++- 从较早的 CDN 回退镜像升级时，可以继续使用原数据库，并保留录制会话及其 CDN 记录。
++- 在 **外观与语言** 中设置浏览器标签页标题，即可区分不同录制服务器。浏览器会为每个站点分别保存标题。
++- 内置 H.264 弹幕压制预设默认跟随原视频码率，最高 21000 kbps。你可以调整上限、指定固定码率或切换到画质模式，还能选择输出格式、文件名后缀和编码线程数。若输出文件与原视频同名，系统会自动添加后缀，避免覆盖原视频。
++- **运行命令**预设按分类使用并发额度。**上传**使用上传额度，**文件操作**和**清理**使用 I/O 额度，其他分类使用 CPU 额度。编辑预设时可以看到当前分类对应的并发限制。
+diff --git a/rust-srec/frontend/Dockerfile b/rust-srec/frontend/Dockerfile
+index c52ccdc299a283f35aa69de70f590054ffca76ff..7c035b4ec11bc659944eb0e2b853f47c02154341 100644
+--- a/rust-srec/frontend/Dockerfile
++++ b/rust-srec/frontend/Dockerfile
+@@ -25,6 +25,7 @@ RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store,sharing=locked \
+ COPY --link tsconfig.json vite.config.ts lingui.config.ts theme-cache-id.ts .oxlintignore ./
+ COPY --link public ./public
+ COPY --link src ./src
++COPY --link cdn-fallback ./cdn-fallback
+ 
+ # Optional build identifier embedded into the UI bundle.
+ # Declared after dependency install and source COPY so per-commit/per-release
+@@ -34,7 +35,7 @@ ARG VITE_UI_BUILD
+ ENV VITE_UI_BUILD=$VITE_UI_BUILD
+ 
+ # Build the application
+-RUN pnpm run build
++RUN sh cdn-fallback/build.sh
+ 
+ # Runtime stage
+ FROM node:26-alpine AS runtime
+diff --git a/rust-srec/frontend/src/components/__tests__/upload-status-indicator.test.tsx b/rust-srec/frontend/src/components/__tests__/upload-status-indicator.test.tsx
+index 6598156f24dcc39167bf18824c2e923cc90767a4..d8d2616654c1c06ef0810e37024f1c1cc6c3c904 100644
+--- a/rust-srec/frontend/src/components/__tests__/upload-status-indicator.test.tsx
++++ b/rust-srec/frontend/src/components/__tests__/upload-status-indicator.test.tsx
+@@ -44,6 +44,25 @@ describe('UploadStatusIndicator', () => {
+     useUploadStore.getState().clearAll();
+   });
+ 
++  it('shows the Bilibili transfer in the shared upload popover', async () => {
++    renderIndicator([
++      createUpload({
++        uploader: 'biliup',
++        percent: 62.5,
++        bytesDone: 5242880n,
++        bytesTotal: 8388608n,
++        speedBytesPerSec: 2621440,
++        etaSecs: 1.2,
++      }),
++    ]);
++    fireEvent.click(
++      screen.getByRole('button', { name: '1 active upload, 63%' }),
++    );
++    expect(await screen.findByText(/biliup/)).toBeVisible();
++    expect(screen.getAllByText('63%').length).toBeGreaterThan(0);
++    expect(document.body.textContent).toMatch(/2[.,]50?\s*Mi?B\/s/);
++  });
++
+   it('cancels an upload only after confirmation', async () => {
+     renderIndicator([createUpload()]);
+ 
+diff --git a/rust-srec/frontend/src/components/layout/site-header.tsx b/rust-srec/frontend/src/components/layout/site-header.tsx
+index 49c9c520996deaf93e3aedb1405003cfe7b7dfe6..bc0660106a6eb8b01802d191769b384f0b86ddbc 100644
+--- a/rust-srec/frontend/src/components/layout/site-header.tsx
++++ b/rust-srec/frontend/src/components/layout/site-header.tsx
+@@ -1,3 +1,4 @@
++import { isTopLevelPipelinePage } from '@/lib/menu-list';
+ import React from 'react';
+ import { Link, useLocation } from '@tanstack/react-router';
+ import { Trans } from '@lingui/react/macro';
+@@ -56,6 +57,7 @@ export function SiteHeader() {
+     'change-password': <Trans>Change Password</Trans>,
+     logout: <Trans>Sign out</Trans>,
+     users: <Trans>Users</Trans>,
++    biliup: <Trans>Publishing and backups</Trans>,
+     pipeline: <Trans>Pipeline</Trans>,
+     notifications: <Trans>Notifications</Trans>,
+     events: <Trans>Events</Trans>,
+@@ -115,6 +117,8 @@ export function SiteHeader() {
+                 </BreadcrumbLink>
+               </BreadcrumbItem>
+               {pathSegments.map((segment, index) => {
++                if (index === 0 && isTopLevelPipelinePage(location.pathname))
++                  return null;
+                 const isLast = index === pathSegments.length - 1;
+                 const href = `/${pathSegments.slice(0, index + 1).join('/')}`;
+                 const breadcrumbName = BREADCRUMB_NAME_MAP[segment] ?? (
+diff --git a/rust-srec/frontend/src/components/pipeline/__tests__/biliup-groups.test.tsx b/rust-srec/frontend/src/components/pipeline/__tests__/biliup-groups.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..7d275ff6e97df5e3a7238b82d19be059e406401a
+--- /dev/null
++++ b/rust-srec/frontend/src/components/pipeline/__tests__/biliup-groups.test.tsx
+@@ -0,0 +1,295 @@
++import {
++  applyNewStreamerDefaults,
++  editable,
++  effective,
++  catalog,
++} from '../biliup-defaults';
++import { fireEvent, screen, waitFor } from '@testing-library/react';
++import { renderWithProviders } from '@/test/render';
++import {
++  BiliupAccounts,
++  BiliupGroups,
++  StreamerBiliupGroups,
++} from '../biliup-groups';
++import { biliupAction } from '@/server/functions/biliup';
++vi.mock('@/components/shared/unsaved-changes-guard', () => ({
++  UnsavedChangesGuard: () => null,
++}));
++vi.mock('@tanstack/react-router', async () => ({
++  Link: (await import('@/test/router')).MockLink,
++}));
++vi.mock('@/server/functions/biliup', () => ({ biliupAction: vi.fn() }));
++const streamers = [
++  { id: 'a', name: 'same', url: 'room/1' },
++  { id: 'b', name: 'same', url: 'room/2' },
++  { id: 'c', name: 'single', url: 'room/3' },
++];
++const groups = [
++  { name: 'group', group_id: 'g', members: ['a'], watermark: 'off' },
++] as const;
++const data = {
++  groups,
++  bindings: {},
++  streamers,
++};
++beforeEach(() => {
++  vi.mocked(biliupAction)
++    .mockReset()
++    .mockImplementation(async ({ data: req }) =>
++      req.action === 'accounts'
++        ? [{ uid: '42', name: 'demo' }]
++        : JSON.parse(JSON.stringify(data)),
++    );
++});
++it('selects a room by ID even when another streamer has the same name', async () => {
++  renderWithProviders(<BiliupGroups />);
++  fireEvent.click(
++    await screen.findByRole('button', { name: 'Members · group' }),
++  );
++  const room = await screen.findByRole('button', { name: /room\/2/ });
++  fireEvent.click(room);
++  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
++  await waitFor(() =>
++    expect(biliupAction).toHaveBeenCalledWith({
++      data: expect.objectContaining({
++        action: 'save_groups',
++        bindings: {},
++        groups: [
++          expect.objectContaining({
++            group_id: 'g',
++            members: ['a', 'b'],
++            watermark: 'off',
++          }),
++        ],
++      }),
++    }),
++  );
++});
++it('moves one member without removing the others from the streamer editor', async () => {
++  renderWithProviders(<StreamerBiliupGroups streamerId="b" />);
++  fireEvent.click(await screen.findByRole('combobox'));
++  fireEvent.click(await screen.findByRole('option', { name: 'group' }));
++  await waitFor(() =>
++    expect(biliupAction).toHaveBeenCalledWith({
++      data: expect.objectContaining({
++        action: 'save_groups',
++        groups: [expect.objectContaining({ members: ['a', 'b'] })],
++      }),
++    }),
++  );
++});
++it('keeps edits while switching groups and prevents duplicate membership', async () => {
++  const other = { group_id: 'g2', name: 'second', members: ['c'] };
++  vi.mocked(biliupAction).mockImplementation(async ({ data: req }) =>
++    req.action === 'accounts'
++      ? []
++      : JSON.parse(
++          JSON.stringify({
++            streamers,
++            groups: [...groups, other],
++            bindings: {},
++          }),
++        ),
++  );
++  renderWithProviders(<BiliupGroups />);
++  fireEvent.click(
++    await screen.findByRole('button', { name: 'Members · group' }),
++  );
++  fireEvent.click(await screen.findByRole('button', { name: /room\/2/ }));
++  fireEvent.keyDown(document, { key: 'Escape' });
++  fireEvent.click(screen.getByRole('button', { name: 'Members · second' }));
++  expect(screen.getByRole('button', { name: /room\/2/ })).toBeDisabled();
++  fireEvent.keyDown(document, { key: 'Escape' });
++  fireEvent.click(screen.getByRole('button', { name: 'Members · group' }));
++  expect(screen.getByRole('button', { name: /room\/2/ })).toHaveAttribute(
++    'aria-pressed',
++    'true',
++  );
++});
++it('keeps a new group and its settings when assigning a room from the streamer list', async () => {
++  const { rerender } = renderWithProviders(<BiliupGroups />);
++  fireEvent.click(await screen.findByRole('button', { name: 'Add group' }));
++  fireEvent.change(screen.getByRole('textbox', { name: 'Group name · 1' }), {
++    target: { value: 'new' },
++  });
++  fireEvent.click(screen.getByRole('button', { name: 'Group settings · new' }));
++  fireEvent.change(screen.getByLabelText(/Additional tags/), {
++    target: { value: 'recording' },
++  });
++  fireEvent.keyDown(document, { key: 'Escape' });
++  rerender(<BiliupGroups showStreamers />);
++  fireEvent.click(screen.getByRole('combobox', { name: /room\/1/ }));
++  fireEvent.click(await screen.findByRole('option', { name: 'new' }));
++  rerender(<BiliupGroups />);
++  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
++  await waitFor(() =>
++    expect(biliupAction).toHaveBeenCalledWith({
++      data: expect.objectContaining({
++        action: 'save_groups',
++        groups: [
++          expect.objectContaining({
++            name: 'new',
++            members: ['a'],
++            tag: 'recording',
++          }),
++          expect.objectContaining({ name: 'group', members: [] }),
++        ],
++      }),
++    }),
++  );
++});
++
++it('only allows individual posting accounts outside a group', async () => {
++  renderWithProviders(<BiliupGroups showStreamers />);
++  const button = await screen.findByRole('combobox', {
++    name: 'Posting account · same · room/2',
++  });
++  expect(
++    screen.queryByRole('combobox', { name: 'Posting account · same · room/1' }),
++  ).toBeNull();
++  fireEvent.click(button);
++  expect(screen.queryByLabelText(/Server Cookie file/)).toBeNull();
++  fireEvent.click(await screen.findByRole('option', { name: /demo/ }));
++  fireEvent.click(
++    screen.getByRole('button', { name: 'Streamer settings · same · room/2' }),
++  );
++  fireEvent.change(screen.getByLabelText(/Additional tags/), {
++    target: { value: 'personal' },
++  });
++  fireEvent.keyDown(document, { key: 'Escape' });
++  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
++  await waitFor(() =>
++    expect(biliupAction).toHaveBeenCalledWith({
++      data: expect.objectContaining({
++        action: 'save_groups',
++        bindings: { b: { account: '42', tag: 'personal' } },
++      }),
++    }),
++  );
++});
++it('applies both defaults to a new streamer without overwriting explicit choices or grouping the streamer', async () => {
++  const snapshot = catalog.parse(data);
++  const draft = editable(snapshot);
++  draft.defaults = { account: '42', backup_account: '88' };
++  draft.groupDefaults = { account: '51', backup_account: '71' };
++  draft.bindings.b = { account: '42' };
++  const initial = effective(snapshot, draft);
++  const refreshed = catalog.parse({
++    ...data,
++    ...initial,
++    streamers: [...streamers, { id: 'new', name: 'new', url: 'room/4' }],
++  });
++  const changed = editable(refreshed);
++  changed.defaults = { account: '43', backup_account: '99' };
++  const next = effective(refreshed, changed);
++  expect(next.bindings.b).toEqual({ account: '42', backup_account: '99' });
++  expect(next.bindings.c).toEqual({ account: '43', backup_account: '99' });
++  expect(next.bindings.a).toBeUndefined();
++  expect(next.groups[0]).toMatchObject({
++    account: '51',
++    backup_account: '71',
++    members: ['a'],
++  });
++  vi.mocked(biliupAction).mockImplementation(async () =>
++    JSON.parse(JSON.stringify(refreshed)),
++  );
++  await applyNewStreamerDefaults('new');
++  expect(biliupAction).toHaveBeenLastCalledWith({
++    data: expect.objectContaining({
++      action: 'save_groups',
++      bindings: { new: { account: '42', backup_account: '88' } },
++    }),
++  });
++});
++
++it('stores a shared path once and keeps personal and group overrides separate', () => {
++  const snapshot = catalog.parse(data);
++  const draft = editable(snapshot);
++  draft.defaults.backup_path = '/rust-srec/{streamer}/%Y%m%d/';
++  draft.groups[0].backup_path = '/rust-srec/game/{streamer}/%Y%m%d/';
++  draft.bindings.b = { backup_path: '/rust-srec/solo/%Y-%m-%d' };
++  const saved = effective(snapshot, draft);
++  expect(saved.bindings.c).toBeUndefined();
++  const next = editable(catalog.parse({ ...data, ...saved }));
++  expect(next.defaults.backup_path).toBe(draft.defaults.backup_path);
++  expect(next.groups).toEqual(draft.groups);
++  expect(next.bindings.b).toEqual(draft.bindings.b);
++});
++
++it('preserves legacy defaults, explicit pins and a cleared group default across saves', () => {
++  const snapshot = catalog.parse({
++    ...data,
++    groups: [
++      { ...groups[0], account: '42', backup_account: '88' },
++      {
++        name: '@rust-srec/default-accounts/v1',
++        members: [],
++        account: '42',
++        backup_account: '88',
++        tag: JSON.stringify({ 'g:group': { account: '42' } }),
++      },
++    ],
++  });
++  const draft = editable(snapshot);
++  expect(draft.groupDefaults).toEqual({ account: '42', backup_account: '88' });
++  draft.groupDefaults = { account: '', backup_account: '99' };
++  const saved = effective(snapshot, draft);
++  expect(saved.groups[0].account).toBeUndefined();
++  expect(saved.groups[0].backup_account).toBe('88');
++  expect(saved.bindings.b).toEqual({ account: '42', backup_account: '88' });
++  const again = editable(catalog.parse({ ...data, ...saved }));
++  expect(again.groupDefaults).toEqual(draft.groupDefaults);
++  again.groups[0].members = [];
++  const ungrouped = effective(catalog.parse({ ...data, ...saved }), again);
++  expect(ungrouped.bindings.a).toEqual({ account: '42', backup_account: '88' });
++});
++
++it('only sends the selected login after confirmation and clears it on cancel', async () => {
++  renderWithProviders(<BiliupAccounts />);
++  const button = await screen.findByRole('button', {
++    name: 'Import Cookie file',
++  });
++  fireEvent.click(button);
++  const file = new File(['{}'], 'test.json', { type: 'application/json' });
++  Object.defineProperty(file, 'text', {
++    value: async () =>
++      JSON.stringify({
++        token_info: {
++          mid: 123,
++          access_token: 'test',
++          refresh_token: 'refresh',
++        },
++        cookie_info: {
++          cookies: [
++            { name: 'DedeUserID', value: '123' },
++            { name: 'SESSDATA', value: 'dummy' },
++            { name: 'bili_jct', value: 'dummy' },
++          ],
++        },
++      }),
++  });
++  const select = async () => {
++    fireEvent.change(screen.getByLabelText('Choose a biliup JSON file'), {
++      target: { files: [file] },
++    });
++    await screen.findByText('UID 123');
++  };
++  await select();
++  const imports = () =>
++    vi
++      .mocked(biliupAction)
++      .mock.calls.filter(([r]) => r?.data.action === 'import_cookie_file');
++  expect(imports()).toHaveLength(0);
++  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
++  fireEvent.click(button);
++  expect(screen.queryByText('UID 123')).toBeNull();
++  await select();
++  vi.mocked(biliupAction).mockResolvedValueOnce({
++    uid: '123',
++    name: 'Verified',
++  });
++  fireEvent.click(screen.getByRole('button', { name: 'Confirm import' }));
++  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
++  expect(imports()).toHaveLength(1);
++  expect(imports()[0][0]?.data.uid).toBe('123');
++});
+diff --git a/rust-srec/frontend/src/components/pipeline/biliup-defaults.ts b/rust-srec/frontend/src/components/pipeline/biliup-defaults.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..68b1661087c5187a595b7d82606474f50c65e0c5
+--- /dev/null
++++ b/rust-srec/frontend/src/components/pipeline/biliup-defaults.ts
+@@ -0,0 +1,159 @@
++import { z } from 'zod';
++import { BiliGroup } from './presets/processor-schemas';
++import { biliupAction } from '@/server/functions/biliup';
++export const personalSettings = BiliGroup.omit({
++  name: true,
++  group_id: true,
++  members: true,
++  unresolved: true,
++});
++export const catalog = z.object({
++  streamers: z.array(
++    z.object({ id: z.string(), name: z.string(), url: z.string() }),
++  ),
++  groups: z.array(BiliGroup),
++  bindings: z.record(z.string(), personalSettings),
++});
++export type Catalog = z.infer<typeof catalog>;
++
++type Settings = z.infer<typeof personalSettings>;
++const accountKeys = ['account', 'backup_account'] as const;
++export const defaultsName = '@rust-srec/default-accounts/v1';
++const inheritedSchema = z.record(
++  z.string(),
++  personalSettings.pick({ account: true, backup_account: true }),
++);
++type Inherited = z.infer<typeof inheritedSchema>;
++// Older rows only tracked g:<name> and s:<id>. An absent group default
++// means both lists used the same accounts. Explicit empty choices must persist.
++const groupDefaultsKey = 'defaults:groups';
++
++// Keep a memberless defaults row in the same atomic save as effective UIDs.
++// Remember only inherited UIDs so an explicit choice equal to the default stays pinned.
++export function editable(snapshot: Catalog) {
++  const row = snapshot.groups.find(
++    (g) => g.name === defaultsName && !g.members.length,
++  );
++  const inherited = inheritedSchema.parse(JSON.parse(row?.tag || '{}'));
++  const defaults: Pick<Settings, 'backup_path'> & {
++    account: string;
++    backup_account: string;
++  } = {
++    backup_path: row?.backup_path,
++    account: row?.account || '',
++    backup_account: row?.backup_account || '',
++  };
++  function unpack<T extends Settings>(id: string, entry: T) {
++    const result = { ...entry };
++    for (const key of accountKeys)
++      if (inherited[id]?.[key] && inherited[id][key] === result[key])
++        delete result[key];
++    return result;
++  }
++  const groups = snapshot.groups
++    .filter((g) => g !== row)
++    .map((g) => unpack('g:' + g.name, g));
++  const bindings = Object.fromEntries(
++    Object.entries(snapshot.bindings).map(([id, v]) => [
++      id,
++      unpack('s:' + id, v),
++    ]),
++  );
++  const saved = inherited[groupDefaultsKey];
++  const groupDefaults = {
++    account: saved?.account ?? defaults.account,
++    backup_account: saved?.backup_account ?? defaults.backup_account,
++  };
++  return { groups, bindings, defaults, groupDefaults };
++}
++export type Draft = ReturnType<typeof editable>;
++export function effective(snapshot: Catalog, draft: Draft, only?: string) {
++  const { defaults, groupDefaults } = draft;
++  const row = snapshot.groups.find(
++    (g) => g.name === defaultsName && !g.members.length,
++  );
++  const previous = inheritedSchema.parse(JSON.parse(row?.tag || '{}'));
++  const inherited: Inherited = {};
++  if (accountKeys.some((key) => groupDefaults[key] !== defaults[key])) {
++    inherited[groupDefaultsKey] = groupDefaults;
++  }
++  function apply<T extends Settings>(
++    id: string,
++    entry: T,
++    accounts: Draft['groupDefaults'],
++  ) {
++    const result = { ...entry };
++    for (const key of accountKeys) {
++      if (result[key] || !accounts[key]) continue;
++      result[key] = accounts[key];
++      (inherited[id] ??= {})[key] = accounts[key];
++    }
++    return result;
++  }
++  const groups = draft.groups.map((g) =>
++    apply('g:' + g.name, g, groupDefaults),
++  );
++  const members = new Set(groups.flatMap((g) => g.members));
++  const bindings: Catalog['bindings'] = {};
++  for (const { id } of snapshot.streamers) {
++    const key = 's:' + id;
++    if (members.has(id) || (only && only !== id)) {
++      if (previous[key]) inherited[key] = previous[key];
++      continue;
++    }
++    const original = snapshot.bindings[id] ?? {};
++    const updated = apply(key, draft.bindings[id] ?? {}, defaults);
++    if (
++      (Object.keys({ ...original, ...updated }) as (keyof Settings)[]).some(
++        (k) => original[k] !== updated[k],
++      )
++    )
++      bindings[id] = updated;
++  }
++  if (
++    defaults.backup_path ||
++    defaults.account ||
++    defaults.backup_account ||
++    Object.keys(inherited).length
++  ) {
++    groups.push({
++      name: defaultsName,
++      group_id: row?.group_id,
++      members: [],
++      ...defaults,
++      tag: JSON.stringify(inherited),
++    });
++  }
++  return { groups, bindings };
++}
++export async function applyNewStreamerDefaults(id: string) {
++  for (let attempt = 0; attempt < 2; attempt++) {
++    const snapshot = catalog.parse(
++      await biliupAction({ data: { action: 'groups' } }),
++    );
++    const draft = editable(snapshot);
++    if (!draft.defaults.account && !draft.defaults.backup_account) return;
++    const { groups, bindings } = effective(snapshot, draft, id);
++    if (!bindings[id]) return;
++    try {
++      await biliupAction({
++        data: {
++          action: 'save_groups',
++          previous: z
++            .json()
++            .parse({ groups: snapshot.groups, bindings: snapshot.bindings }),
++          groups: z.json().parse(JSON.parse(JSON.stringify(groups))),
++          bindings: z.json().parse(bindings),
++        },
++      });
++      return;
++    } catch (error) {
++      if (
++        attempt ||
++        !(error instanceof Error) ||
++        !error.message.includes('Groups changed')
++      )
++        throw error;
++    }
++  }
++}
+diff --git a/rust-srec/frontend/src/components/pipeline/biliup-groups.tsx b/rust-srec/frontend/src/components/pipeline/biliup-groups.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..a614b359bbd977f1a68f499ce2ecbf0b61adb7ad
+--- /dev/null
++++ b/rust-srec/frontend/src/components/pipeline/biliup-groups.tsx
+@@ -0,0 +1,253 @@
++import {
++  Select,
++  SelectContent,
++  SelectTrigger,
++  SelectItem,
++  SelectValue,
++} from '@/components/ui/select';
++import { Save, RotateCcw, LoaderCircle } from 'lucide-react';
++import { UnsavedChangesGuard } from '@/components/shared/unsaved-changes-guard';
++
++import { FormProvider, useForm } from 'react-hook-form';
++import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
++import { Link } from '@tanstack/react-router';
++import { Trans, useLingui } from '@lingui/react/macro';
++import { toast } from 'sonner';
++import { z } from 'zod';
++import { Button } from '@/components/ui/button';
++import { biliupAction } from '@/server/functions/biliup';
++import { backupPath, BiliupConfigSchema } from './presets/processor-schemas';
++import { BiliupConfigForm } from './presets/processors/biliup-config-form';
++
++import {
++  personalSettings,
++  catalog,
++  type Catalog,
++  defaultsName,
++  editable,
++  type Draft,
++  effective,
++} from './biliup-defaults';
++const key = ['biliup', 'groups'];
++function useGroups() {
++  return useQuery({
++    queryKey: key,
++    queryFn: async () =>
++      catalog.parse(await biliupAction({ data: { action: 'groups' } })),
++    retry: false,
++    refetchOnWindowFocus: false,
++  });
++}
++function useSave() {
++  const cache = useQueryClient();
++  return useMutation({
++    mutationFn: async ({
++      snapshot,
++      groups,
++      bindings = {},
++    }: {
++      snapshot: Catalog;
++      groups: Catalog['groups'];
++      bindings?: Catalog['bindings'];
++    }) =>
++      catalog.parse(
++        await biliupAction({
++          data: {
++            action: 'save_groups',
++            bindings: z.json().parse(JSON.parse(JSON.stringify(bindings))),
++            previous: z
++              .json()
++              .parse({ groups: snapshot.groups, bindings: snapshot.bindings }),
++            groups: z.json().parse(JSON.parse(JSON.stringify(groups))),
++          },
++        }),
++      ),
++    onSuccess: (data) => {
++      cache.setQueryData(key, data);
++      toast.success(<Trans>Saved</Trans>);
++    },
++    onError: (err) => toast.error(err.message),
++  });
++}
++export function StreamerBiliupGroups({ streamerId }: { streamerId: string }) {
++  const { t } = useLingui();
++  const { data } = useGroups();
++  const save = useSave();
++
++  if (!data) return null;
++  const draft = editable(data);
++  if (!draft.groups.length) return null;
++  return (
++    <section className="mt-5 space-y-2 border-t pt-4">
++      <Link to="/pipeline/biliup" className="font-semibold text-primary">
++        <Trans>Publishing and backups</Trans>
++      </Link>
++      <p className="text-xs text-muted-foreground">
++        <Trans>
++          Changes here save immediately and only affect group membership.
++        </Trans>
++      </p>
++
++      <label className="flex flex-wrap items-center justify-between gap-2 text-sm">
++        <Trans>Assigned group</Trans>
++        <Select
++          disabled={save.isPending}
++          value={
++            draft.groups.find((g) => g.members.includes(streamerId))
++              ?.group_id ?? 'none'
++          }
++          onValueChange={(id) => {
++            const groups = draft.groups.map((g) => {
++              const members = g.members.filter((x) => x !== streamerId);
++              if (g.group_id === id) members.push(streamerId);
++              return { ...g, members };
++            });
++            save.mutate({
++              snapshot: data,
++              ...effective(data, { ...draft, groups }),
++            });
++          }}
++        >
++          <SelectTrigger className="w-52" aria-label={t`Assigned group`}>
++            <SelectValue />
++          </SelectTrigger>
++          <SelectContent>
++            <SelectItem value="none">
++              <Trans>Ungrouped</Trans>
++            </SelectItem>
++            {draft.groups.map((g) => (
++              <SelectItem key={g.group_id} value={g.group_id!}>
++                {g.name}
++              </SelectItem>
++            ))}
++          </SelectContent>
++        </Select>
++      </label>
++    </section>
++  );
++}
++
++function GroupEditor({
++  showStreamers,
++  snapshot,
++}: {
++  showStreamers: boolean;
++  snapshot: Catalog;
++}) {
++  const { streamers } = snapshot;
++  const form = useForm<Record<string, unknown>>({
++    defaultValues: editable(snapshot),
++  });
++  const save = useSave();
++  const dirty =
++    form.formState.isDirty ||
++    Object.keys(effective(snapshot, editable(snapshot)).bindings).length > 0;
++  return (
++    <FormProvider {...form}>
++      <UnsavedChangesGuard when={dirty && !save.isPending} />
++      <div className="space-y-4">
++        <BiliupConfigForm
++          control={form.control}
++          view="groups"
++          showStreamers={showStreamers}
++          streamers={streamers}
++        />
++        <div className="sticky bottom-3 z-10 flex items-center justify-end gap-2 rounded-xl border border-border/70 bg-background/95 p-2 shadow-sm backdrop-blur">
++          <span className="mr-auto pl-2 text-xs text-muted-foreground">
++            {dirty ? <Trans>Unsaved changes</Trans> : <Trans>Saved</Trans>}
++          </span>
++          <Button
++            type="button"
++            size="sm"
++            disabled={!dirty || save.isPending}
++            onClick={() => {
++              const parsed = BiliupConfigSchema.safeParse(form.getValues());
++              if (!parsed.success || !parsed.data.groups) {
++                toast.error(
++                  parsed.error?.issues[0]?.message ?? 'Invalid groups',
++                );
++                return;
++              }
++              const groups = parsed.data.groups;
++              if (groups.some((g) => g.name === defaultsName)) {
++                toast.error(<Trans>Invalid group name</Trans>);
++                return;
++              }
++              const values = z
++                .record(z.string(), personalSettings)
++                .safeParse(form.getValues('bindings'));
++              if (!values.success) {
++                toast.error(values.error.issues[0].message);
++                return;
++              }
++              const defaults = form.getValues('defaults') as Draft['defaults'];
++              const path = backupPath.safeParse(defaults.backup_path);
++              if (!path.success) {
++                toast.error(path.error.issues[0].message);
++                return;
++              }
++              const changes = effective(snapshot, {
++                groups,
++                bindings: values.data,
++                defaults: { ...defaults, backup_path: path.data },
++                groupDefaults: form.getValues(
++                  'groupDefaults',
++                ) as Draft['groupDefaults'],
++              });
++              save.mutate(
++                { snapshot, ...changes },
++                { onSuccess: (result) => form.reset(editable(result)) },
++              );
++            }}
++          >
++            <Save />
++            <Trans>Save changes</Trans>
++          </Button>
++          <Button
++            type="button"
++            size="sm"
++            variant="ghost"
++            disabled={!dirty || save.isPending}
++            onClick={() => form.reset()}
++          >
++            <RotateCcw />
++            <Trans>Reset</Trans>
++          </Button>
++        </div>
++      </div>
++    </FormProvider>
++  );
++}
++export function BiliupGroups({
++  showStreamers = false,
++}: {
++  showStreamers?: boolean;
++}) {
++  const { data, isError, refetch } = useGroups();
++  if (!data && !isError)
++    return (
++      <LoaderCircle className="mx-auto my-10 size-5 animate-spin text-muted-foreground" />
++    );
++  if (isError)
++    return (
++      <Button onClick={() => void refetch()}>
++        <Trans>Retry</Trans>
++      </Button>
++    );
++  if (!data) return null;
++  return (
++    <GroupEditor
++      showStreamers={showStreamers}
++      key={JSON.stringify([data.groups, data.bindings])}
++      snapshot={data}
++    />
++  );
++}
++export function BiliupAccounts() {
++  const form = useForm<Record<string, unknown>>();
++  return (
++    <FormProvider {...form}>
++      <BiliupConfigForm view="accounts" control={form.control} />
++    </FormProvider>
++  );
++}
+diff --git a/rust-srec/frontend/src/components/pipeline/constants.tsx b/rust-srec/frontend/src/components/pipeline/constants.tsx
+index 4f9436f74f10082aba33482b836dccccf7a0fc72..088813db6802d115b905e7197a6661af7fbfd8c2 100644
+--- a/rust-srec/frontend/src/components/pipeline/constants.tsx
++++ b/rust-srec/frontend/src/components/pipeline/constants.tsx
+@@ -51,6 +51,8 @@ export const PROCESSOR_META = {
+   metadata: { label: msg`Embed metadata`, icon: Tag },
+   rclone: { label: msg`Upload (rclone)`, icon: Cloud },
+   rship: { label: msg`Upload (Rship)`, icon: Ship },
++  baidupcs_cleanup: { label: msg`Baidu Netdisk cleanup`, icon: Trash },
++  biliup: { label: msg`Upload (Bilibili)`, icon: CloudUpload },
+   baidupcs: { label: msg`Upload (Baidu Netdisk)`, icon: CloudUpload },
+   aliyunpan: { label: msg`Upload (Aliyun Drive)`, icon: CloudUpload },
+   clouddrive2: { label: msg`Upload (CloudDrive2)`, icon: CloudUpload },
+@@ -81,6 +83,8 @@ const PROCESSOR_ALIASES: Record<string, ProcessorType> = {
+   cleanup: 'delete',
+   embed_metadata: 'metadata',
+   command: 'execute',
++  execute_io: 'execute',
++  execute_upload: 'execute',
+   danmu_to_ass: 'danmaku_factory',
+   danmu: 'danmaku_factory',
+   burn_ass: 'ass_burnin',
+@@ -161,6 +165,15 @@ export const STEP_COLORS: Record<string, StepColorVariants> = {
+     gradient: 'from-teal-500/10 to-teal-500/5 text-teal-500 border-teal-500/20',
+     badge: 'bg-teal-500/10 text-teal-500 border-teal-500/20',
+   },
++  baidupcs_cleanup: {
++    gradient:
++      'from-amber-500/10 to-amber-500/5 text-amber-500 border-amber-500/20',
++    badge: 'bg-amber-500/10 text-amber-500 border-amber-500/20',
++  },
++  biliup: {
++    gradient: 'from-pink-500/10 to-pink-500/5 text-pink-500 border-pink-500/20',
++    badge: 'bg-pink-500/10 text-pink-500 border-pink-500/20',
++  },
+   baidupcs: {
+     gradient: 'from-sky-500/10 to-sky-500/5 text-sky-500 border-sky-500/20',
+     badge: 'bg-sky-500/10 text-sky-500 border-sky-500/20',
+diff --git a/rust-srec/frontend/src/components/pipeline/pipeline-outcome-bar.tsx b/rust-srec/frontend/src/components/pipeline/pipeline-outcome-bar.tsx
+index 40d56099b201eff4771d56173cc6977640ebac61..4f9da659d64cb020a8e16cff790ab827ceae4ae8 100644
+--- a/rust-srec/frontend/src/components/pipeline/pipeline-outcome-bar.tsx
++++ b/rust-srec/frontend/src/components/pipeline/pipeline-outcome-bar.tsx
+@@ -69,6 +69,8 @@ function destinationLabel(i18n: I18n, dest: OutputDestination): string {
+     return dest.target;
+   }
+   switch (dest.service) {
++    case 'biliup':
++      return 'Bilibili';
+     case 'baidupcs':
+       return i18n._(msg`Baidu Netdisk`);
+     case 'aliyunpan':
+diff --git a/rust-srec/frontend/src/components/pipeline/pipeline-outcome.ts b/rust-srec/frontend/src/components/pipeline/pipeline-outcome.ts
+index e16472671873d8d5ddffbc9e90f047e489fa942c..3442c6f88b468590f328e12e7b5ced19bcd45334 100644
+--- a/rust-srec/frontend/src/components/pipeline/pipeline-outcome.ts
++++ b/rust-srec/frontend/src/components/pipeline/pipeline-outcome.ts
+@@ -105,6 +105,7 @@ export function isDestructiveStep(
+     case 'rship':
+     case 'copy_move':
+       return isMoveOperation(config);
++    case 'biliup':
+     case 'baidupcs':
+     case 'aliyunpan':
+     case 'clouddrive2':
+@@ -139,7 +140,13 @@ export type LocalArtifact =
+ export type OutputDestination =
+   | {
+       kind: 'cloud';
+-      service: 'rclone' | 'rship' | 'baidupcs' | 'aliyunpan' | 'clouddrive2';
++      service:
++        | 'rclone'
++        | 'rship'
++        | 'biliup'
++        | 'baidupcs'
++        | 'aliyunpan'
++        | 'clouddrive2';
+       target?: string;
+     }
+   | { kind: 'folder'; target?: string };
+@@ -364,6 +371,7 @@ export function computePipelineOutcome({
+   const isUploadProcessor = (proc: ProcessorType | undefined) =>
+     proc === 'rclone' ||
+     proc === 'rship' ||
++    proc === 'biliup' ||
+     proc === 'baidupcs' ||
+     proc === 'aliyunpan' ||
+     proc === 'clouddrive2';
+@@ -503,7 +511,7 @@ export function computePipelineOutcome({
+             const ext = asString(config.output_extension);
+             const art: LocalArtifact = {
+               kind: 'burned_video',
+-              format: ext ? formatExt(ext) : 'MP4',
++              format: ext && ext !== 'source' ? formatExt(ext) : undefined,
+             };
+             addLocal(art);
+             out.add(artifactKey(art));
+@@ -558,6 +566,15 @@ export function computePipelineOutcome({
+           }
+           break;
+         }
++        case 'baidupcs_cleanup':
++          outputsById.set(
++            id,
++            asBool(config.passthrough) === false
++              ? new Set()
++              : new Set(received),
++          );
++          break;
++        case 'biliup':
+         case 'baidupcs':
+         case 'aliyunpan':
+         case 'clouddrive2': {
+diff --git a/rust-srec/frontend/src/components/pipeline/preset-summary.ts b/rust-srec/frontend/src/components/pipeline/preset-summary.ts
+index ca1c36d324a857f94a8323590d97f67a83d70c36..b2f45617dd6771205a6b1cead373c46e402ce997 100644
+--- a/rust-srec/frontend/src/components/pipeline/preset-summary.ts
++++ b/rust-srec/frontend/src/components/pipeline/preset-summary.ts
+@@ -63,6 +63,8 @@ const PROCESSOR_TO_INTENT: Record<ProcessorType, IntentGroupId> = {
+   ass_burnin: 'chat',
+   rclone: 'upload',
+   rship: 'upload',
++  baidupcs_cleanup: 'cleanup',
++  biliup: 'upload',
+   baidupcs: 'upload',
+   aliyunpan: 'upload',
+   clouddrive2: 'upload',
+@@ -98,6 +100,8 @@ const PROCESSOR_DEFAULT_CATEGORY: Record<ProcessorType, string> = {
+   metadata: 'metadata',
+   rclone: 'upload',
+   rship: 'upload',
++  baidupcs_cleanup: 'cleanup',
++  biliup: 'upload',
+   baidupcs: 'upload',
+   aliyunpan: 'upload',
+   clouddrive2: 'upload',
+@@ -227,7 +231,10 @@ export function getPresetIoFlow(
+       const ext = asString(config.output_extension);
+       return {
+         input: i18n._(msg({ message: 'video + chat', context: 'io chip' })),
+-        output: ext ? formatExt(ext) : 'MP4',
++        output:
++          ext && ext !== 'source'
++            ? formatExt(ext)
++            : i18n._(msg`Same as source`),
+       };
+     }
+     case 'compression': {
+@@ -239,6 +246,12 @@ export function getPresetIoFlow(
+     }
+     case 'rclone':
+     case 'rship':
++    case 'baidupcs_cleanup':
++      return {
++        input: i18n._(msg`Baidu Netdisk`),
++        output: asBool(config.passthrough) === false ? '—' : files,
++      };
++    case 'biliup':
+     case 'baidupcs':
+     case 'aliyunpan':
+     case 'clouddrive2':
+@@ -370,6 +383,25 @@ export function summarizePresetConfig(
+       return parts.join(' · ');
+     }
+ 
++    case 'biliup':
++      return [
++        'Bilibili',
++        asString(config.version) ?? 'auto',
++        asString(config.mode) ?? 'group_day',
++      ].join(' · ');
++    case 'baidupcs_cleanup': {
++      const keep = asNumber(config.keep_days) ?? 7;
++      const limit = asNumber(config.max_delete_days) ?? 3;
++      return [
++        asBool(config.dry_run) === false
++          ? i18n._(msg`Delete`)
++          : i18n._(msg`Preview only`),
++        i18n._(msg`Keep ${keep} dates, remove up to ${limit}`),
++        asString(config.remote_dir),
++      ]
++        .filter(Boolean)
++        .join(' · ');
++    }
+     case 'baidupcs':
+     case 'aliyunpan':
+     case 'clouddrive2': {
+@@ -456,9 +488,16 @@ export function summarizePresetConfig(
+     case 'ass_burnin': {
+       const codec = asString(config.video_codec)?.toLowerCase() ?? 'libx264';
+       const label = getVideoCodecSummaryLabel(codec);
+-      const crf = asNumber(config.crf) ?? 23;
+-      const { shortTag } = getQualityControlSpec(codec);
+-      parts.push(`${label} (${shortTag} ${crf})`);
++      if (config.rate_control === 'source') {
++        const limit = asNumber(config.max_bitrate_kbps) ?? 21000;
++        parts.push(label, i18n._(msg`Source up to ${limit} kbps`));
++      } else if (config.rate_control === 'fixed') {
++        parts.push(label, asString(config.video_bitrate) ?? '');
++      } else {
++        const crf = asNumber(config.crf) ?? 23;
++        const { shortTag } = getQualityControlSpec(codec);
++        parts.push(`${label} (${shortTag} ${crf})`);
++      }
+       parts.push(
+         asBool(config.delete_source_videos_on_success)
+           ? i18n._(msg`deletes source video`)
+diff --git a/rust-srec/frontend/src/components/pipeline/presets/__tests__/preset-editors.test.tsx b/rust-srec/frontend/src/components/pipeline/presets/__tests__/preset-editors.test.tsx
+index 4b6d2ced70234560b4fe17c5fb3212d1bc22535b..88286ce7dd3f08755b0a9d58bc24d2687504146f 100644
+--- a/rust-srec/frontend/src/components/pipeline/presets/__tests__/preset-editors.test.tsx
++++ b/rust-srec/frontend/src/components/pipeline/presets/__tests__/preset-editors.test.tsx
+@@ -113,6 +113,28 @@ function makePresetDirty(editor: Editor) {
+ // budget in a normal parallel run and times out under any extra load.
+ vi.setConfig({ testTimeout: 15_000 });
+ 
++it('shows the concurrency limit selected by the command preset category', async () => {
++  renderEditor('preset', { command: 'true' });
++  openPresetDetails('preset');
++  expect(
++    await screen.findByText('Uses the CPU concurrency limit.'),
++  ).toBeInTheDocument();
++  for (const [category, pool] of [
++    ['Upload', 'upload'],
++    ['File Operations', 'I/O'],
++    ['Cleanup', 'I/O'],
++    ['Custom', 'CPU'],
++  ] as const) {
++    await chooseOption(
++      screen.getByRole('combobox', { name: 'Category' }),
++      category,
++    );
++    expect(
++      await screen.findByText(`Uses the ${pool} concurrency limit.`),
++    ).toBeInTheDocument();
++  }
++});
++
+ describe.each<Editor>(['preset', 'workflow'])('Execute %s editor', (editor) => {
+   it('loads and saves existing program arguments and null scan settings unchanged', async () => {
+     const config = {
+@@ -308,7 +330,9 @@ describe('Preset editor', () => {
+     ['merge', { format: 'mkv', faststart: true }],
+     ['rclone', {}],
+     ['rship', {}],
++    ['biliup', {}],
+     ['baidupcs', {}],
++    ['baidupcs_cleanup', {}],
+     ['aliyunpan', {}],
+     ['clouddrive2', { destination_root: '/115/Recordings' }],
+     ['thumbnail', {}],
+@@ -884,3 +908,41 @@ describe('Preset editor filtering, resets, and codec transitions', () => {
+     }
+   });
+ });
++
++describe.each<Editor>(['preset', 'workflow'])('Burn-in %s editor', (editor) => {
++  it('switches a saved quality preset to capped source bitrate and clears its suffix', async () => {
++    const { onSave } = renderEditor(
++      editor,
++      { crf: 26, output_extension: 'mp4' },
++      'ass_burnin',
++    );
++    const mode = await screen.findByRole('combobox', { name: 'Rate control' });
++    await chooseOption(mode, 'Match source bitrate');
++    expect(
++      screen.queryByRole('spinbutton', { name: /CRF/ }),
++    ).not.toBeInTheDocument();
++    fireEvent.change(
++      screen.getByRole('spinbutton', { name: 'Target bitrate limit (kbps)' }),
++      { target: { value: '12500' } },
++    );
++    fireEvent.change(
++      screen.getByRole('spinbutton', { name: 'Video encoding threads' }),
++      { target: { value: '13' } },
++    );
++    fireEvent.change(screen.getByRole('textbox', { name: 'Filename suffix' }), {
++      target: { value: '' },
++    });
++    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
++    await waitFor(() =>
++      expect(onSave).toHaveBeenCalledWith(
++        expect.objectContaining({
++          rate_control: 'source',
++          max_bitrate_kbps: 12500,
++          encoder_threads: 13,
++          output_suffix: '',
++          output_extension: 'mp4',
++        }),
++      ),
++    );
++  });
++});
+diff --git a/rust-srec/frontend/src/components/pipeline/presets/__tests__/processor-schemas.test.ts b/rust-srec/frontend/src/components/pipeline/presets/__tests__/processor-schemas.test.ts
+index 1ab7e42c6ffed1db752b62501325d1292325d78c..220a2f1c32af25171c1ca6dff644d28f68723b7c 100644
+--- a/rust-srec/frontend/src/components/pipeline/presets/__tests__/processor-schemas.test.ts
++++ b/rust-srec/frontend/src/components/pipeline/presets/__tests__/processor-schemas.test.ts
+@@ -1,5 +1,9 @@
+ import { describe, expect, it } from 'vitest';
+-import { ExecuteConfigSchema } from '../processor-schemas';
++import {
++  BaiduPcsCleanupConfigSchema,
++  BiliupConfigSchema,
++  ExecuteConfigSchema,
++} from '../processor-schemas';
+ 
+ describe('execute config schema', () => {
+   it('preserves legacy commands and nullable output scanning', () => {
+@@ -55,3 +59,62 @@ describe('execute config schema', () => {
+     expect(ExecuteConfigSchema.safeParse(config).success).toBe(false);
+   });
+ });
++
++describe('Baidu Netdisk cleanup', () => {
++  it('drops legacy account paths and rejects unsafe roots and invalid day limits', () => {
++    const parsed = BaiduPcsCleanupConfigSchema.parse({
++      config_file: '/accounts/b/pcs_config.json',
++      config_dir: '/accounts/a',
++    });
++    expect(parsed).not.toHaveProperty('config_dir');
++    expect(parsed).not.toHaveProperty('config_file');
++    for (const config of [
++      { remote_dir: '/rust-srec/' },
++      { remote_dir: '/rust-srec/../a' },
++      { remote_dir: '/rust-srec/a/*' },
++      { keep_days: 0 },
++      { max_delete_days: 1.5 },
++    ]) {
++      expect(BaiduPcsCleanupConfigSchema.safeParse(config).success).toBe(false);
++    }
++  });
++});
++
++describe('Bilibili upload', () => {
++  const group = {
++    name: 'one',
++    members: ['a'],
++    watermark: 'off',
++    account: '42',
++  };
++  it('keeps group overrides and rejects ambiguous accounts and groups', () => {
++    const config = { watermark: 'on', groups: [group] };
++    expect(BiliupConfigSchema.parse(config).groups).toEqual([group]);
++    for (const second of [
++      { ...group, members: ['b'] },
++      { ...group, name: 'two' },
++    ]) {
++      expect(
++        BiliupConfigSchema.safeParse({ ...config, groups: [group, second] })
++          .success,
++      ).toBe(false);
++    }
++    expect(
++      BiliupConfigSchema.safeParse({
++        ...config,
++        groups: [{ ...group, cookie_path: '/config/two.json' }],
++      }).success,
++    ).toBe(false);
++  });
++  it('rejects incomplete cover and video selectors and non-object extras', () => {
++    for (const bad of [
++      { cover: 'file' },
++      { version: 'pattern' },
++      { extra_fields: '[]' },
++    ]) {
++      expect(
++        BiliupConfigSchema.safeParse({ account: '123', ...bad }).success,
++      ).toBe(false);
++    }
++  });
++});
+diff --git a/rust-srec/frontend/src/components/pipeline/presets/default-presets-i18n.ts b/rust-srec/frontend/src/components/pipeline/presets/default-presets-i18n.ts
+index a87b9a4d9434862bceb395d9510ff999c09ca3ff..23a2c6600920b0fc14e8b17de3e4280f1fe89e13 100644
+--- a/rust-srec/frontend/src/components/pipeline/presets/default-presets-i18n.ts
++++ b/rust-srec/frontend/src/components/pipeline/presets/default-presets-i18n.ts
+@@ -20,6 +20,8 @@ export const DEFAULT_JOB_PRESET_NAMES: Record<string, MessageDescriptor> = {
+   'preset-default-move': msg`Move File`,
+   'preset-default-upload': msg`Upload (Rclone)`,
+   'preset-default-upload-rship': msg`Upload (Rship)`,
++  'preset-default-baidupcs-cleanup': msg`Baidu Netdisk cleanup`,
++  'preset-default-upload-biliup': msg`Upload (Bilibili)`,
+   'preset-default-upload-baidupcs': msg`Upload (Baidu Netdisk)`,
+   'preset-default-upload-aliyunpan': msg`Upload (Aliyun Drive)`,
+   'preset-default-upload-clouddrive2': msg`Upload (CloudDrive2)`,
+@@ -98,6 +100,8 @@ export const DEFAULT_JOB_PRESET_DESCRIPTIONS: Record<
+   'preset-default-move': msg`Move the file to another location. Removes the original file.`,
+   'preset-default-upload': msg`Upload file to cloud storage using rclone. Configure remote in rclone config.`,
+   'preset-default-upload-rship': msg`Upload files to cloud storage using rship. Configure the remote and destination before use.`,
++  'preset-default-baidupcs-cleanup': msg`Remove the oldest recording dates from Baidu Netdisk. Preview before deleting.`,
++  'preset-default-upload-biliup': msg`Submit recordings to Bilibili and append parts by recording date.`,
+   'preset-default-upload-baidupcs': msg`Upload files to Baidu Netdisk using BaiduPCS-Go. Configure the account and destination before use.`,
+   'preset-default-upload-aliyunpan': msg`Upload files to Aliyun Drive using aliyunpan. Sign in and configure the destination before use.`,
+   'preset-default-upload-clouddrive2': msg`Upload files to a drive mounted in CloudDrive2. Connect CloudDrive2 and set the destination before use.`,
+@@ -274,6 +278,8 @@ const DEFAULT_JOB_PRESET_ID_BY_NAME: Record<string, string> = {
+   thumbnail_max: 'preset-default-thumbnail-max',
+   thumbnail_native: 'preset-default-thumbnail-native',
+   upload: 'preset-default-upload',
++  baidupcs_cleanup: 'preset-default-baidupcs-cleanup',
++  biliup_upload: 'preset-default-upload-biliup',
+   baidupcs_upload: 'preset-default-upload-baidupcs',
+   aliyunpan_upload: 'preset-default-upload-aliyunpan',
+   clouddrive2_upload: 'preset-default-upload-clouddrive2',
+diff --git a/rust-srec/frontend/src/components/pipeline/presets/processor-schemas.ts b/rust-srec/frontend/src/components/pipeline/presets/processor-schemas.ts
+index 2593d977703730d4f53e7780cb5b306312a8878a..ca49f40cbf124364b9d7ebbd80195080540c34f9 100644
+--- a/rust-srec/frontend/src/components/pipeline/presets/processor-schemas.ts
++++ b/rust-srec/frontend/src/components/pipeline/presets/processor-schemas.ts
+@@ -163,7 +163,6 @@ const BaiduPcsPolicySchema = z.enum(['skip', 'overwrite', 'rsync']);
+ // to the same JSON the backend assumes for missing fields.
+ export const BaiduPcsConfigSchema = z.object({
+   binary_path: z.string().optional(),
+-  config_dir: z.string().optional(),
+   destination_root: z.string().optional(),
+   time_anchor: TimeAnchorSchema.default('job_created'),
+   policy: BaiduPcsPolicySchema.default('skip'),
+@@ -174,6 +173,44 @@ export const BaiduPcsConfigSchema = z.object({
+   proxy_route: ProxyRouteSchema.optional(),
+ });
+ 
++export const BaiduPcsCleanupConfigSchema = BaiduPcsConfigSchema.pick({
++  binary_path: true,
++  proxy_route: true,
++}).extend({
++  remote_dir: z
++    .string()
++    .refine(
++      (value) => {
++        const parts = value.replace(/\/$/, '').split('/');
++        return (
++          parts[0] === '' &&
++          parts[1] === 'rust-srec' &&
++          parts.length >= 3 &&
++          parts.slice(2).every((part) => {
++            const name = part.replaceAll('{streamer}', 'streamer');
++            return (
++              name !== '' &&
++              name.trim() === name &&
++              name !== '.' &&
++              name !== '..' &&
++              !/[\\*?[\]{}\p{Cc}]/u.test(name)
++            );
++          })
++        );
++      },
++      {
++        message: zodText(
++          msg`Choose a streamer folder below /rust-srec/ without wildcards or relative paths.`,
++        ),
++      },
++    )
++    .default('/rust-srec/{streamer}/'),
++  keep_days: z.number().int().positive().default(7),
++  max_delete_days: z.number().int().positive().default(3),
++  dry_run: z.boolean().default(true),
++  passthrough: z.boolean().default(true),
++});
++
+ // --- Aliyunpan Processor ---
+ const AliyunPanPolicySchema = z.enum(['skip', 'overwrite', 'auto_rename']);
+ const AliyunPanDriveSchema = z.enum(['default', 'backup', 'resource']);
+@@ -450,23 +487,192 @@ export const DanmakuFactoryConfigSchema = z
+ // --- ASS Burn-in Processor ---
+ const AssMatchStrategySchema = z.enum(['manifest', 'stem']);
+ 
+-export const AssBurninConfigSchema = z.object({
+-  ffmpeg_path: z.string().optional(),
+-  match_strategy: AssMatchStrategySchema.default('manifest'),
+-  require_ass: z.boolean().default(true),
+-  passthrough_inputs: z.boolean().default(true),
+-  exclude_ass_from_passthrough: z.boolean().default(false),
+-  output_extension: z.string().optional(),
+-  video_codec: z.string().trim().min(1).default('libx264'),
+-  audio_codec: z.string().default('copy'),
+-  video_bitrate: z.string().optional(),
+-  crf: z.number().int().min(0).max(255).default(23),
+-  preset: PresetSchema.default('veryfast'),
+-  hwaccel: z.string().optional(),
+-  hwaccel_device: z.string().optional(),
+-  output_options: z.array(z.string()).default([]),
+-  overwrite: z.boolean().default(true),
+-  fonts_dir: z.string().optional(),
+-  delete_source_videos_on_success: z.boolean().default(false),
+-  delete_source_ass_on_success: z.boolean().default(false),
+-});
++export const AssBurninConfigSchema = z
++  .object({
++    ffmpeg_path: z.string().optional(),
++    match_strategy: AssMatchStrategySchema.default('manifest'),
++    require_ass: z.boolean().default(true),
++    passthrough_inputs: z.boolean().default(true),
++    exclude_ass_from_passthrough: z.boolean().default(false),
++    output_extension: z.string().default('source'),
++    output_suffix: z
++      .string()
++      .refine(
++        (value) => !/[\\/:]/.test(value) && !value.includes('\0'),
++        zodError(msg`Use a filename suffix without path separators`),
++      )
++      .default('_burnin'),
++    rate_control: z.enum(['quality', 'fixed', 'source']).default('quality'),
++    max_bitrate_kbps: z.number().int().min(1).max(4294967295).default(21000),
++    encoder_threads: z.number().int().min(0).max(256).optional(),
++    video_codec: z.string().trim().min(1).default('libx264'),
++    audio_codec: z.string().default('copy'),
++    video_bitrate: z.string().optional(),
++    crf: z.number().int().min(0).max(255).default(23),
++    preset: PresetSchema.default('veryfast'),
++    hwaccel: z.string().optional(),
++    hwaccel_device: z.string().optional(),
++    output_options: z.array(z.string()).default([]),
++    overwrite: z.boolean().default(true),
++    fonts_dir: z.string().optional(),
++    delete_source_videos_on_success: z.boolean().default(false),
++    delete_source_ass_on_success: z.boolean().default(false),
++  })
++  .refine(
++    (config) =>
++      config.rate_control !== 'fixed' || Boolean(config.video_bitrate?.trim()),
++    {
++      path: ['video_bitrate'],
++      ...zodError(msg`Enter a target video bitrate`),
++    },
++  );
++
++const BiliFlag = z.enum(['inherit', 'on', 'off']);
++export const backupPath = z
++  .string()
++  .trim()
++  .refine(
++    (path) => {
++      if (!path) return true;
++      const literal = path
++        .replaceAll('{streamer}', 'room')
++        .replaceAll('{streamer_id}', 'id');
++      return (
++        literal.startsWith('/') &&
++        !/[\\*?[\]{}]/.test(literal) &&
++        !Array.from(literal).some(
++          (c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127,
++        ) &&
++        literal
++          .slice(1)
++          .replace(/\/+$/, '')
++          .split('/')
++          .every(
++            (part) =>
++              part && part.trim() === part && part !== '.' && part !== '..',
++          )
++      );
++    },
++    {
++      message: zodText(
++        msg`Enter an absolute Baidu Netdisk path without wildcards or relative directories.`,
++      ),
++    },
++  )
++  .optional();
++
++export const BiliGroup = z
++  .object({
++    name: z.string().trim().min(1),
++    group_id: z.string().optional(),
++    unresolved: z.array(z.string()).optional(),
++    members: z.array(z.string().trim().min(1)),
++    account: z.string().optional(),
++    backup_account: z.string().optional(),
++    backup_path: backupPath,
++    season_id: z.number().int().nonnegative().optional(),
++    title_template: z.string().optional(),
++    tid: z.number().int().positive().optional(),
++    tag: z.string().optional(),
++    watermark: BiliFlag.optional(),
++    no_disturbance: BiliFlag.optional(),
++  })
++  .strict();
++export const BiliupConfigSchema = z
++  .object({
++    groups: z.array(BiliGroup).optional(),
++    mode: z
++      .enum(['group_day', 'streamer_day', 'session', 'file'])
++      .default('group_day'),
++    version: z.enum(['auto', 'clean', 'danmu', 'pattern']).default('auto'),
++    clean_pattern: z.string().optional(),
++    danmu_pattern: z.string().optional(),
++    timezone: z.string().default('Asia/Shanghai'),
++    title_template: z.string().default('【{streamer}】{date} {title}'),
++    title_suffix: z.string().optional(),
++    tags: z
++      .string()
++      .default(
++        '直播回放,直播录像,录播,{streamer},{streamer_tags},{streamer}直播回放,{streamer}直播录像',
++      ),
++    desc: z.string().optional(),
++    source: z.string().optional(),
++    dynamic: z.string().optional(),
++    tid: z.number().int().positive().default(171),
++    copyright: z.number().int().min(1).max(2).default(1),
++    watermark: BiliFlag.default('off'),
++    no_disturbance: BiliFlag.default('inherit'),
++    season_id: z.number().int().positive().optional(),
++    cover: z.enum(['none', 'auto', 'file']).default('auto'),
++    cover_path: z.string().optional(),
++    font: z.string().default('/app/config/fonts/MiSans-Bold.ttf'),
++    ffmpeg: z.string().optional(),
++    ffprobe: z.string().optional(),
++    submit: z.enum(['web', 'app', 'b-cut-android']).default('web'),
++    line: z.string().default('txa'),
++    limit: z.number().int().positive().default(20),
++    speed_limit: z.number().int().nonnegative().default(0),
++    max_attempts: z.number().int().min(1).max(10).default(2),
++    retry_wait: z.number().int().nonnegative().default(20),
++    proxy_route: ProxyRouteSchema.optional(),
++    remove_source_after_upload: z.boolean().default(false),
++    extra_fields: z.string().optional(),
++    dtime: z.number().int().positive().optional(),
++    tid_v2: z.number().int().positive().optional(),
++    mission_id: z.number().int().positive().optional(),
++    interactive: z.number().int().min(0).max(1).optional(),
++    dolby: z.number().int().min(0).max(1).optional(),
++    hires: z.number().int().min(0).max(1).optional(),
++    no_reprint: z.number().int().min(0).max(1).optional(),
++    charging_pay: z.number().int().min(0).max(1).optional(),
++    is_only_self: z.number().int().min(0).max(1).optional(),
++    up_selection_reply: z.boolean().optional(),
++    up_close_reply: z.boolean().optional(),
++    up_close_danmu: z.boolean().optional(),
++  })
++  .superRefine((v, ctx) => {
++    const names = new Set<string>();
++    const members = new Set<string>();
++    v.groups?.forEach((g, i) => {
++      if (
++        names.has(g.name) ||
++        g.members.some((m) => members.has(m)) ||
++        new Set(g.members).size !== g.members.length
++      )
++        ctx.addIssue({
++          code: 'custom',
++          path: ['groups', i, 'name'],
++          message: zodText(msg`Group names and members must be unique.`),
++        });
++      names.add(g.name);
++      g.members.forEach((m) => members.add(m));
++    });
++    if (v.extra_fields?.trim()) {
++      try {
++        z.record(z.string(), z.unknown()).parse(JSON.parse(v.extra_fields));
++      } catch {
++        ctx.addIssue({
++          code: 'custom',
++          path: ['extra_fields'],
++          message: zodText(msg`Enter a JSON object.`),
++        });
++      }
++    }
++    if (
++      (v.cover === 'file' && !v.cover_path) ||
++      (v.copyright === 2 && !v.source) ||
++      (v.version === 'pattern' && !v.clean_pattern && !v.danmu_pattern)
++    ) {
++      ctx.addIssue({
++        code: 'custom',
++        path: [
++          v.cover === 'file' && !v.cover_path
++            ? 'cover_path'
++            : v.copyright === 2 && !v.source
++              ? 'source'
++              : 'clean_pattern',
++        ],
++        message: zodText(msg`Required for this mode.`),
++      });
++    }
++  });
+diff --git a/rust-srec/frontend/src/components/pipeline/presets/processors/biliup-config-form.tsx b/rust-srec/frontend/src/components/pipeline/presets/processors/biliup-config-form.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..1a5a913cd2652db1454c22d865492e3b092a0b4f
+--- /dev/null
++++ b/rust-srec/frontend/src/components/pipeline/presets/processors/biliup-config-form.tsx
+@@ -0,0 +1,660 @@
++import {
++  Table,
++  TableBody,
++  TableCell,
++  TableHead,
++  TableHeader,
++  TableRow,
++} from '@/components/ui/table';
++import {
++  Dialog,
++  DialogHeader,
++  DialogTitle,
++  DialogContent,
++  DialogFooter,
++} from '@/components/ui/dialog';
++import { BiliupTables } from './biliup-tables';
++import { useEffect, useState, type ReactNode } from 'react';
++import { useQuery } from '@tanstack/react-query';
++import { useWatch } from 'react-hook-form';
++import { z } from 'zod';
++import { QRCodeSVG } from 'qrcode.react';
++import { Trans, useLingui } from '@lingui/react/macro';
++import { toast } from 'sonner';
++import {
++  FolderSearch,
++  FileUp,
++  QrCode,
++  ShieldCheck,
++  CloudUpload,
++  Image,
++  Layers,
++  Settings2,
++} from 'lucide-react';
++import { Button } from '@/components/ui/button';
++import { biliupAction } from '@/server/functions/biliup';
++import { BiliupConfigSchema } from '../processor-schemas';
++import {
++  type ProcessorConfigFormProps,
++  useProcessorFieldPath,
++} from './common-props';
++import {
++  ProcessorFormRoot,
++  ProcessorOptionsToolbar,
++} from './processor-form-context';
++import {
++  ProcessorBentoGrid,
++  ProcessorSection,
++  ProcessorFlagField,
++  ProcessorTextField,
++  ProcessorSelectField,
++  ProcessorNumberField,
++  UploadProxySection,
++} from './processor-form-layout';
++
++const user = z.object({ uid: z.string(), name: z.string() });
++const candidate = z.object({
++  uid: z.string(),
++  file: z.string(),
++  fingerprint: z.string(),
++  existing: z.boolean(),
++});
++const loginFile = z.object({
++  token_info: z.object({
++    mid: z.union([z.number(), z.string()]).nullish(),
++    access_token: z.string().min(1),
++    refresh_token: z.string().min(1),
++  }),
++  cookie_info: z.object({
++    cookies: z.array(z.object({ name: z.string(), value: z.string() })),
++  }),
++});
++const ticket = z.object({ url: z.string(), code: z.string() });
++const flags = [
++  { value: 'inherit', label: <Trans>Inherit</Trans> },
++  { value: 'on', label: <Trans>On</Trans> },
++  { value: 'off', label: <Trans>Off</Trans> },
++];
++const tokens =
++  '{streamer} · {date} · {title} · {version} · {streamer_tags} · {group_tags}';
++type Config = z.infer<typeof BiliupConfigSchema> & { account?: string };
++const report = (e: unknown) =>
++  toast.error(e instanceof Error ? e.message : String(e));
++
++export function BiliupConfigForm({
++  control,
++  pathPrefix,
++  view = 'preset',
++  streamers = [],
++  showStreamers = false,
++}: ProcessorConfigFormProps & {
++  view?: 'accounts' | 'groups' | 'preset';
++  showStreamers?: boolean;
++  streamers?: { id: string; name: string; url: string }[];
++}) {
++  const { t } = useLingui();
++  const path = useProcessorFieldPath<Config>(pathPrefix);
++  const [localOpen, setLocalOpen] = useState(false);
++  const [selected, setSelected] = useState<{
++    name: string;
++    uid: string;
++    login: z.infer<typeof loginFile>;
++  }>();
++  const [pending, setPending] = useState<z.infer<typeof candidate>[]>();
++  const [names, setNames] = useState<Record<string, string>>({});
++  const [version, cover, submit] = useWatch({
++    control,
++    name: ['version', 'cover', 'submit'].map((k) => path(k as keyof Config)),
++  }) as (string | undefined)[];
++  const [qr, setQr] = useState<z.infer<typeof ticket>>();
++  const [busy, setBusy] = useState(false);
++  const accounts = useQuery({
++    queryKey: ['biliup', 'accounts'],
++    enabled: view !== 'preset',
++    refetchOnMount: 'always',
++    queryFn: async () =>
++      z.array(user).parse(await biliupAction({ data: { action: 'accounts' } })),
++    retry: false,
++  });
++
++  const choose = async (data: Parameters<typeof biliupAction>[0]['data']) => {
++    setBusy(true);
++    try {
++      const r = await biliupAction({ data });
++      if (data.action === 'scan_accounts') {
++        setPending(z.array(candidate).parse(r));
++        return;
++      }
++      if (data.action === 'qr') {
++        setQr(ticket.parse(r));
++        return;
++      }
++      if (data.action === 'forget') {
++        setPending(undefined);
++        await accounts.refetch();
++        return;
++      }
++      const info = user.parse(r);
++      toast.success(info.name + ' · UID ' + info.uid);
++      await accounts.refetch();
++      setNames((old) => ({ ...old, [info.uid]: info.name }));
++      if (data.action === 'import_cookie_file') {
++        setLocalOpen(false);
++        setSelected(undefined);
++      }
++      if (data.action === 'import_account')
++        setPending((old) => old?.filter((row) => row.uid !== info.uid));
++    } catch (e) {
++      report(e);
++    } finally {
++      setBusy(false);
++    }
++  };
++  const selectFile = async (file?: File) => {
++    setSelected(undefined);
++    if (!file) return;
++    setBusy(true);
++    try {
++      if (file.size >= 2000000) throw new Error();
++      const login = loginFile.parse(JSON.parse(await file.text()));
++      const cookie = (name: string) =>
++        login.cookie_info.cookies.find((c) => c.name === name)?.value;
++      const uid = cookie('DedeUserID');
++      if (
++        !uid ||
++        !/^[1-9]\d*$/.test(uid) ||
++        !cookie('SESSDATA') ||
++        !cookie('bili_jct') ||
++        (login.token_info.mid != null && String(login.token_info.mid) !== uid)
++      )
++        throw new Error();
++      setSelected({ name: file.name, login, uid });
++    } catch {
++      toast.error(t`Select a valid biliup login JSON file under 2 MB.`);
++    } finally {
++      setBusy(false);
++    }
++  };
++  useEffect(() => {
++    if (!qr) return;
++    let stopped = false;
++    let timer: ReturnType<typeof setTimeout>;
++    const poll = async () => {
++      try {
++        const res = await biliupAction({
++          data: { action: 'poll', code: qr.code },
++        });
++        if (stopped) return;
++        const done = user.safeParse(res);
++        if (!done.success) {
++          timer = setTimeout(() => void poll(), 2500);
++          return;
++        }
++        setQr(undefined);
++        void accounts.refetch();
++        setPending(undefined);
++        setNames((old) => ({ ...old, [done.data.uid]: done.data.name }));
++        toast.success(done.data.name);
++      } catch (e) {
++        if (!stopped) {
++          setQr(undefined);
++          report(e);
++        }
++      }
++    };
++    timer = setTimeout(() => void poll(), 2500);
++    return () => {
++      stopped = true;
++      clearTimeout(timer);
++    };
++  }, [qr, accounts.refetch]);
++  const field = (key: keyof Config, label: ReactNode, placeholder?: string) => (
++    <ProcessorTextField
++      control={control}
++      name={path(key)}
++      label={label}
++      placeholder={placeholder}
++    />
++  );
++  const num = (key: keyof Config, label: ReactNode, min = 1, max?: number) => (
++    <ProcessorNumberField
++      control={control}
++      name={path(key)}
++      label={label}
++      min={min}
++      max={max}
++      step={1}
++    />
++  );
++  const toggle = (key: keyof Config, title: ReactNode) => (
++    <ProcessorFlagField control={control} name={path(key)} title={title} />
++  );
++  const select = (
++    key: keyof Config,
++    label: ReactNode,
++    options: { value: string; label: ReactNode }[],
++  ) => (
++    <ProcessorSelectField
++      control={control}
++      name={path(key)}
++      label={label}
++      options={options}
++    />
++  );
++  return (
++    <ProcessorFormRoot
++      schema={BiliupConfigSchema}
++      control={control}
++      pathPrefix={pathPrefix}
++    >
++      {view === 'preset' && <ProcessorOptionsToolbar />}
++      {accounts.isError && view !== 'preset' && (
++        <p role="alert" className="text-sm text-destructive">
++          {accounts.error.message}
++        </p>
++      )}
++      {view === 'accounts' && (
++        <section className="overflow-hidden rounded-xl border bg-card-surface">
++          <div className="flex flex-wrap items-center gap-3 p-4">
++            <h2 className="mr-auto text-sm font-semibold">
++              <Trans>Bilibili accounts</Trans>
++            </h2>
++
++            <Button
++              type="button"
++              variant="outline"
++              size="sm"
++              disabled={busy}
++              onClick={() => void choose({ action: 'scan_accounts' })}
++            >
++              <FolderSearch />
++              <Trans>Scan config directory</Trans>
++            </Button>
++            <Button
++              type="button"
++              variant="outline"
++              size="sm"
++              disabled={busy}
++              onClick={() => setLocalOpen(true)}
++            >
++              <FileUp />
++              <Trans>Import Cookie file</Trans>
++            </Button>
++            <Button
++              type="button"
++              size="sm"
++              disabled={busy}
++              onClick={() => void choose({ action: 'qr' })}
++            >
++              <QrCode />
++              <Trans>Scan to log in</Trans>
++            </Button>
++          </div>
++          <Dialog
++            open={!!qr}
++            onOpenChange={(open) => {
++              if (!open) setQr(undefined);
++            }}
++          >
++            <DialogContent aria-describedby={undefined} className="sm:max-w-sm">
++              <DialogHeader>
++                <DialogTitle>
++                  <Trans>Scan to log in</Trans>
++                </DialogTitle>
++              </DialogHeader>
++              {qr && (
++                <div className="mx-auto rounded-xl bg-white p-4">
++                  <QRCodeSVG value={qr.url} size={200} />
++                </div>
++              )}
++            </DialogContent>
++          </Dialog>
++          <Dialog
++            open={localOpen}
++            onOpenChange={(open) => {
++              if (!busy) {
++                setLocalOpen(open);
++                if (!open) setSelected(undefined);
++              }
++            }}
++          >
++            <DialogContent aria-describedby={undefined} showCloseButton={!busy}>
++              <DialogHeader>
++                <DialogTitle>
++                  <Trans>Import Cookie file</Trans>
++                </DialogTitle>
++              </DialogHeader>
++              <label className="relative flex min-w-0 cursor-pointer flex-col items-center gap-2 rounded-xl border border-dashed bg-muted/30 px-4 py-7 text-sm hover:border-primary hover:bg-primary/5 focus-within:ring-2 focus-within:ring-primary">
++                <FileUp className="size-6 text-primary" />
++                <span className="max-w-full break-all font-medium">
++                  {selected?.name ?? <Trans>Choose a biliup JSON file</Trans>}
++                </span>
++                {selected && (
++                  <span className="text-muted-foreground">
++                    UID {selected.uid}
++                  </span>
++                )}
++                <input
++                  type="file"
++                  accept=".json,application/json"
++                  disabled={busy}
++                  className="absolute inset-0 size-full cursor-pointer opacity-0"
++                  aria-label={t`Choose a biliup JSON file`}
++                  onChange={(e) => {
++                    const file = e.currentTarget.files?.[0];
++                    e.currentTarget.value = '';
++                    void selectFile(file);
++                  }}
++                />
++              </label>
++              <DialogFooter>
++                <Button
++                  type="button"
++                  variant="outline"
++                  disabled={busy}
++                  onClick={() => {
++                    setLocalOpen(false);
++                    setSelected(undefined);
++                  }}
++                >
++                  <Trans>Cancel</Trans>
++                </Button>
++                <Button
++                  type="button"
++                  disabled={busy || !selected || accounts.isFetching}
++                  onClick={() => {
++                    if (selected)
++                      void choose({
++                        action: 'import_cookie_file',
++                        uid: selected.uid,
++                        login: selected.login,
++                      });
++                  }}
++                >
++                  {selected &&
++                  accounts.data?.some((u) => u.uid === selected.uid) ? (
++                    <Trans>Confirm login replacement</Trans>
++                  ) : (
++                    <Trans>Confirm import</Trans>
++                  )}
++                </Button>
++              </DialogFooter>
++            </DialogContent>
++          </Dialog>
++          <Dialog
++            open={!!pending}
++            onOpenChange={(open) => {
++              if (!open && !busy) setPending(undefined);
++            }}
++          >
++            <DialogContent
++              aria-describedby={undefined}
++              showCloseButton={!busy}
++              className="sm:max-w-xl"
++            >
++              <DialogHeader>
++                <DialogTitle>
++                  <Trans>Accounts found in config</Trans>
++                </DialogTitle>
++              </DialogHeader>
++              {pending?.length === 0 && (
++                <p className="text-sm text-muted-foreground">
++                  <Trans>No accounts awaiting import</Trans>
++                </p>
++              )}
++              {pending?.map((row) => (
++                <div
++                  key={row.fingerprint}
++                  className="flex flex-wrap items-center gap-3 border-t px-4 py-2 text-sm"
++                >
++                  <span className="min-w-0 break-all">{row.file}</span>
++                  <span className="mr-auto text-muted-foreground">
++                    UID {row.uid}
++                  </span>
++                  <Button
++                    type="button"
++                    size="sm"
++                    disabled={busy}
++                    onClick={() =>
++                      void choose({
++                        action: 'import_account',
++                        uid: row.uid,
++                        fingerprint: row.fingerprint,
++                      })
++                    }
++                  >
++                    {row.existing ? (
++                      <Trans>Confirm login replacement</Trans>
++                    ) : (
++                      <Trans>Confirm import</Trans>
++                    )}
++                  </Button>
++                </div>
++              ))}
++            </DialogContent>
++          </Dialog>
++          <Table className="border-t [&_td]:px-4 [&_th]:px-4">
++            <TableHeader className="bg-muted/50">
++              <TableRow>
++                <TableHead>
++                  <Trans>Account name</Trans>
++                </TableHead>
++                <TableHead>UID</TableHead>
++                <TableHead className="text-right">
++                  <Trans>Actions</Trans>
++                </TableHead>
++              </TableRow>
++            </TableHeader>
++            <TableBody>
++              {accounts.data?.map((u) => (
++                <TableRow key={u.uid}>
++                  <TableCell className="font-medium">
++                    {names[u.uid] || u.name}
++                  </TableCell>
++                  <TableCell>{u.uid}</TableCell>
++                  <TableCell>
++                    <div className="flex flex-wrap justify-end gap-2">
++                      <Button
++                        type="button"
++                        size="sm"
++                        variant="outline"
++                        disabled={busy}
++                        onClick={() =>
++                          void choose({ action: 'check', account: u.uid })
++                        }
++                      >
++                        <ShieldCheck />
++                        <Trans>Check login</Trans>
++                      </Button>
++                      <Button
++                        type="button"
++                        size="sm"
++                        variant="ghost"
++                        className="text-destructive"
++                        disabled={busy}
++                        onClick={() =>
++                          void choose({ action: 'forget', uid: u.uid })
++                        }
++                      >
++                        <Trans>Unlist account</Trans>
++                      </Button>
++                    </div>
++                  </TableCell>
++                </TableRow>
++              ))}
++              {accounts.data?.length === 0 && (
++                <TableRow>
++                  <TableCell
++                    colSpan={3}
++                    className="py-8 text-center text-muted-foreground"
++                  >
++                    <Trans>No Bilibili accounts</Trans>
++                  </TableCell>
++                </TableRow>
++              )}
++            </TableBody>
++          </Table>
++        </section>
++      )}
++      {view === 'preset' && (
++        <ProcessorBentoGrid>
++          <ProcessorSection
++            icon={CloudUpload}
++            title={<Trans>Submission</Trans>}
++          >
++            {field('title_template', <Trans>Title template</Trans>)}
++            <p className="text-xs text-muted-foreground">{tokens}</p>
++            {field('title_suffix', <Trans>Title suffix</Trans>)}
++            {field('tags', <Trans>Tags</Trans>)}
++            {field('desc', <Trans>Description</Trans>)}
++            {field('dynamic', <Trans>Post text</Trans>)}
++            {num('tid', <Trans>Category ID</Trans>)}
++            {num(
++              'copyright',
++              <Trans>Copyright (1 original, 2 repost)</Trans>,
++              1,
++              2,
++            )}
++            {field('source', <Trans>Repost source</Trans>)}
++            {select('watermark', <Trans>Watermark</Trans>, flags)}
++            {select(
++              'no_disturbance',
++              <Trans>Suppress update notifications</Trans>,
++              flags,
++            )}
++          </ProcessorSection>
++          <ProcessorSection
++            icon={Layers}
++            title={<Trans>Parts and collections</Trans>}
++          >
++            {select('mode', <Trans>Combine parts</Trans>, [
++              {
++                value: 'group_day',
++                label: <Trans>Group by recording day</Trans>,
++              },
++              {
++                value: 'streamer_day',
++                label: <Trans>Streamer by recording day</Trans>,
++              },
++              { value: 'session', label: <Trans>One per session</Trans> },
++              { value: 'file', label: <Trans>One per file</Trans> },
++            ])}
++            {select('version', <Trans>Video version</Trans>, [
++              {
++                value: 'auto',
++                label: <Trans>FLV without chat, MP4 with chat</Trans>,
++              },
++              { value: 'clean', label: <Trans>Without chat</Trans> },
++              { value: 'danmu', label: <Trans>With chat</Trans> },
++              { value: 'pattern', label: <Trans>Match file names</Trans> },
++            ])}
++            {version === 'pattern' && (
++              <>
++                {field('clean_pattern', <Trans>Without chat (regex)</Trans>)}
++                {field('danmu_pattern', <Trans>With chat (regex)</Trans>)}
++              </>
++            )}
++            {field('timezone', <Trans>Recording time zone</Trans>)}
++            {num('season_id', <Trans>Base collection ID (optional)</Trans>)}
++            <p className="text-xs text-muted-foreground">
++              <Trans>
++                Creates yearly collections and monthly sections. November and
++                December share a section, as do September and October. Newer
++                recordings come first.
++              </Trans>
++            </p>
++            <ProcessorFlagField
++              control={control}
++              name={path('remove_source_after_upload')}
++              title={<Trans>Delete uploaded videos locally</Trans>}
++              danger
++              description={
++                <Trans>
++                  Only newly confirmed uploads are removed. Check other steps
++                  that need these files.
++                </Trans>
++              }
++            />
++          </ProcessorSection>
++        </ProcessorBentoGrid>
++      )}
++      {view === 'groups' && (
++        <BiliupTables
++          showStreamers={showStreamers}
++          accounts={accounts.data ?? []}
++          control={control}
++          streamers={streamers}
++        />
++      )}
++      {view === 'preset' && (
++        <>
++          <ProcessorBentoGrid>
++            <ProcessorSection icon={Image} title={<Trans>Cover</Trans>}>
++              {select('cover', <Trans>Cover mode</Trans>, [
++                { value: 'auto', label: <Trans>Generate from video</Trans> },
++                { value: 'file', label: <Trans>Use image file</Trans> },
++                { value: 'none', label: <Trans>No cover</Trans> },
++              ])}
++              {cover === 'file' &&
++                field('cover_path', <Trans>Cover image path</Trans>)}
++              {cover === 'auto' && (
++                <>
++                  {field('font', <Trans>Font file</Trans>)}
++                  {field('ffmpeg', 'FFmpeg')}
++                  {field('ffprobe', 'FFprobe')}
++                </>
++              )}
++            </ProcessorSection>
++            <ProcessorSection
++              icon={Settings2}
++              title={<Trans>Upload settings</Trans>}
++            >
++              {select(
++                'submit',
++                <Trans>Submission API</Trans>,
++                ['web', 'app', 'b-cut-android'].map((value) => ({
++                  value,
++                  label: value,
++                })),
++              )}
++              {field('line', <Trans>Upload line</Trans>)}
++              {num('limit', <Trans>Concurrent chunks</Trans>)}
++              {num(
++                'speed_limit',
++                <Trans>Speed limit in KiB/s (trickle)</Trans>,
++                0,
++              )}
++              {num('max_attempts', <Trans>Max attempts</Trans>, 1, 10)}
++              {num('retry_wait', <Trans>Retry delay in seconds</Trans>, 0)}
++            </ProcessorSection>
++          </ProcessorBentoGrid>
++          <UploadProxySection control={control} name={path('proxy_route')} />
++          <details className="space-y-3 rounded-lg border p-4">
++            <summary className="cursor-pointer text-sm font-medium">
++              <Trans>Advanced submission options</Trans>
++            </summary>
++            <div className="grid gap-4 @xl:grid-cols-2">
++              {num('dtime', <Trans>Publish time (Unix seconds)</Trans>)}
++              {num('tid_v2', 'TID V2')}
++              {num('mission_id', <Trans>Campaign ID</Trans>)}
++              {num('interactive', <Trans>Interactive (0/1)</Trans>, 0, 1)}
++              {num('dolby', 'Dolby (0/1)', 0, 1)}
++              {num('hires', 'Hi-Res (0/1)', 0, 1)}
++              {num('no_reprint', <Trans>Forbid reposting (0/1)</Trans>, 0, 1)}
++              {num('charging_pay', <Trans>Paid access (0/1)</Trans>, 0, 1)}
++              {num('is_only_self', <Trans>Private (0/1)</Trans>, 0, 1)}
++              {submit === 'app' && (
++                <>
++                  {toggle('up_selection_reply', <Trans>Review comments</Trans>)}
++                  {toggle('up_close_reply', <Trans>Disable comments</Trans>)}
++                  {toggle('up_close_danmu', <Trans>Disable chat</Trans>)}
++                </>
++              )}
++              {field('extra_fields', <Trans>Extra fields (JSON)</Trans>)}
++            </div>
++          </details>
++        </>
++      )}
++    </ProcessorFormRoot>
++  );
++}
+diff --git a/rust-srec/frontend/src/components/pipeline/presets/processors/biliup-tables.tsx b/rust-srec/frontend/src/components/pipeline/presets/processors/biliup-tables.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..f3987728612e1be8d85e7ddab0405cfdf279e1f4
+--- /dev/null
++++ b/rust-srec/frontend/src/components/pipeline/presets/processors/biliup-tables.tsx
+@@ -0,0 +1,929 @@
++import { StreamerAvatar } from '@/components/shared/streamer-avatar';
++import { useQueries } from '@tanstack/react-query';
++import { streamersListQueryOptions } from '@/api/streamers';
++import { Trigger as PillTrigger } from '@radix-ui/react-select';
++import { cn } from '@/lib/utils';
++import { Select, SelectContent, SelectItem } from '@/components/ui/select';
++import { useState } from 'react';
++import {
++  useWatch,
++  useFieldArray,
++  useFormContext,
++  Controller,
++} from 'react-hook-form';
++import { Trans, useLingui } from '@lingui/react/macro';
++import {
++  Check,
++  Plus,
++  Search,
++  Trash2,
++  TriangleAlert,
++  Settings2,
++  Users,
++  ChevronDown,
++  Layers,
++  LockKeyhole,
++} from 'lucide-react';
++import { Button } from '@/components/ui/button';
++import { Input } from '@/components/ui/input';
++import {
++  Popover,
++  PopoverTrigger,
++  PopoverContent,
++} from '@/components/ui/popover';
++import {
++  Table,
++  TableHeader,
++  TableBody,
++  TableHead,
++  TableRow,
++  TableCell,
++} from '@/components/ui/table';
++import { ConfirmDialog } from '@/components/shared/confirm-dialog';
++import type { ProcessorConfigFormProps } from './common-props';
++import { useBackups } from './backup-accounts';
++import type { BiliGroup } from '../processor-schemas';
++import type { z } from 'zod';
++import {
++  ProcessorTextField,
++  ProcessorNumberField,
++  ProcessorSelectField,
++} from './processor-form-layout';
++
++type Group = z.infer<typeof BiliGroup>;
++type Room = { id: string; name: string; url: string };
++type Control = ProcessorConfigFormProps['control'];
++const flags = [
++  { value: 'inherit', label: <Trans>Inherit</Trans> },
++  { value: 'on', label: <Trans>On</Trans> },
++  { value: 'off', label: <Trans>Off</Trans> },
++];
++
++function BackupPathField({
++  control,
++  base,
++}: {
++  control: Control;
++  base: string;
++}) {
++  const defaultPath = useWatch({ control, name: 'defaults.backup_path' }) as
++    | string
++    | undefined;
++  const inherited = base === 'defaults.' ? '' : defaultPath?.trim();
++  return (
++    <ProcessorTextField
++      control={control}
++      name={base + 'backup_path'}
++      label={<Trans>Baidu Netdisk upload path</Trans>}
++      placeholder={inherited || undefined}
++    />
++  );
++}
++
++function PostingSettings({
++  control,
++  base,
++}: {
++  control: Control;
++  base: string;
++}) {
++  const { t } = useLingui();
++  return (
++    <div className="@container">
++      <div className="grid min-w-0 gap-4 @lg:grid-cols-2">
++        <ProcessorNumberField
++          control={control}
++          name={base + 'season_id'}
++          min={0}
++          label={<Trans>Collection ID (0 disables)</Trans>}
++        />
++        <ProcessorTextField
++          control={control}
++          name={base + 'tag'}
++          label={<Trans>Additional tags</Trans>}
++        />
++        <ProcessorTextField
++          control={control}
++          name={base + 'title_template'}
++          label={<Trans>Title template</Trans>}
++        />
++        <ProcessorNumberField
++          control={control}
++          name={base + 'tid'}
++          min={1}
++          label={<Trans>Category ID</Trans>}
++        />
++        <ProcessorSelectField
++          control={control}
++          name={base + 'watermark'}
++          label={<Trans>Watermark</Trans>}
++          placeholder={t`Inherit`}
++          options={flags}
++        />
++        <ProcessorSelectField
++          control={control}
++          name={base + 'no_disturbance'}
++          label={<Trans>Suppress update notifications</Trans>}
++          placeholder={t`Inherit`}
++          options={flags}
++        />
++      </div>
++    </div>
++  );
++}
++function SettingsButton({
++  control,
++  base,
++  title,
++  name,
++}: {
++  control: Control;
++  base: string;
++  title: string;
++  name: string;
++}) {
++  return (
++    <Popover>
++      <PopoverTrigger asChild>
++        <Button
++          type="button"
++          variant="outline"
++          size="icon"
++          className="size-8"
++          aria-label={title + ' · ' + name}
++          title={title}
++        >
++          <Settings2 />
++        </Button>
++      </PopoverTrigger>
++      <PopoverContent
++        align="end"
++        collisionPadding={12}
++        className="max-h-[min(38rem,var(--radix-popover-content-available-height))] w-[min(38rem,calc(100vw-24px))] overflow-y-auto"
++      >
++        <h3 className="mb-4 truncate border-b pb-3 text-sm font-semibold">
++          {name} · {title}
++        </h3>
++        <div className="space-y-4">
++          {base !== 'defaults.' && (
++            <PostingSettings control={control} base={base} />
++          )}
++          <BackupPathField control={control} base={base} />
++        </div>
++      </PopoverContent>
++    </Popover>
++  );
++}
++function MemberPicker({
++  group,
++  index,
++  groups,
++  rooms,
++  assigned,
++  control,
++}: {
++  group: Group;
++  index: number;
++  groups: Group[];
++  rooms: Room[];
++  assigned: Map<string, number>;
++  control: Control;
++}) {
++  const { t } = useLingui();
++  const [search, setSearch] = useState('');
++  const matches = rooms
++    .filter((room) =>
++      (room.name + ' ' + room.url)
++        .toLowerCase()
++        .includes(search.trim().toLowerCase()),
++    )
++    .sort(
++      (a, b) =>
++        Number(assigned.get(b.id) === index) -
++        Number(assigned.get(a.id) === index),
++    );
++  const missing = group.unresolved ?? [];
++  const base = 'groups.' + index + '.';
++  return (
++    <Popover onOpenChange={() => setSearch('')}>
++      <PopoverTrigger asChild>
++        <button
++          type="button"
++          aria-label={t`Members` + ' · ' + group.name}
++          className="flex w-full min-w-0 items-center gap-1.5 rounded-md border border-transparent p-1 text-left hover:border-border hover:bg-background focus-visible:ring-2 focus-visible:ring-primary"
++        >
++          <span className="flex min-w-0 flex-1 flex-wrap gap-1">
++            {group.members.map((id) => (
++              <span
++                key={id}
++                className="max-w-full break-all whitespace-normal rounded-md bg-primary/10 px-2 py-1 text-xs font-medium text-primary"
++              >
++                {rooms.find((r) => r.id === id)?.name ?? id}
++              </span>
++            ))}
++            {missing.map((name, i) => (
++              <span
++                key={i}
++                title={t`Unmatched names`}
++                className="inline-flex max-w-full items-center gap-1 rounded-md bg-amber-500/10 px-2 py-1 text-xs text-amber-700 dark:text-amber-400"
++              >
++                <TriangleAlert className="size-3 shrink-0" />
++                <span className="break-all whitespace-normal">{name}</span>
++              </span>
++            ))}
++            {!group.members.length && !missing.length && (
++              <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
++                <Plus className="size-3.5" />
++                <Trans>Assign streamers</Trans>
++              </span>
++            )}
++          </span>
++          <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
++        </button>
++      </PopoverTrigger>
++      <PopoverContent
++        align="start"
++        collisionPadding={12}
++        className="flex max-h-[min(30rem,var(--radix-popover-content-available-height))] w-[min(23rem,calc(100vw-24px))] flex-col gap-2 p-3"
++      >
++        <h3 className="truncate text-sm font-semibold">
++          {group.name || <Trans>New group</Trans>} · <Trans>Members</Trans> (
++          {group.members.length})
++        </h3>
++        <Input
++          type="search"
++          className="shrink-0"
++          value={search}
++          onChange={(e) => setSearch(e.target.value)}
++          placeholder={t`Search by streamer name or room URL`}
++          aria-label={t`Search by streamer name or room URL`}
++        />
++        {missing.length > 0 && (
++          <Controller
++            control={control}
++            name={base + 'unresolved'}
++            render={({ field }) => (
++              <div className="rounded-md bg-amber-500/10 p-2 text-xs text-amber-700 dark:text-amber-400">
++                <Trans>Unmatched names</Trans> · {missing.join('、')}{' '}
++                <button
++                  type="button"
++                  className="underline"
++                  onClick={() => field.onChange([])}
++                >
++                  <Trans>Clear after checking members</Trans>
++                </button>
++              </div>
++            )}
++          />
++        )}
++        <Controller
++          control={control}
++          name={base + 'members'}
++          render={({ field }) => (
++            <div className="min-h-0 overflow-y-auto">
++              {!matches.length && (
++                <p className="py-4 text-center text-sm text-muted-foreground">
++                  <Trans>No matching streamers</Trans>
++                </p>
++              )}
++              {matches.map((room) => {
++                const owner = assigned.get(room.id);
++                const active = owner === index;
++                const taken = owner !== undefined && !active;
++                return (
++                  <button
++                    key={room.id}
++                    type="button"
++                    disabled={taken}
++                    aria-pressed={active}
++                    onClick={() =>
++                      field.onChange(
++                        active
++                          ? group.members.filter((id) => id !== room.id)
++                          : [...group.members, room.id],
++                      )
++                    }
++                    className="flex w-full items-center gap-2 rounded-md p-2 text-left hover:bg-muted disabled:cursor-not-allowed disabled:opacity-60 aria-pressed:bg-primary/5"
++                  >
++                    <span
++                      className={
++                        'grid size-4 shrink-0 place-items-center rounded border ' +
++                        (active
++                          ? 'border-primary bg-primary text-primary-foreground'
++                          : 'border-input')
++                      }
++                    >
++                      {active && <Check className="size-3" />}
++                    </span>
++                    <span className="min-w-0 flex-1">
++                      <span className="block truncate text-sm font-medium">
++                        {room.name}
++                      </span>
++                      <span className="block truncate text-xs text-muted-foreground">
++                        {room.url}
++                      </span>
++                    </span>
++                    {taken && (
++                      <span className="max-w-[36%] truncate rounded bg-muted px-2 py-1 text-xs">
++                        {groups[owner]?.name || <Trans>New group</Trans>}
++                      </span>
++                    )}
++                  </button>
++                );
++              })}
++            </div>
++          )}
++        />
++      </PopoverContent>
++    </Popover>
++  );
++}
++
++type PillChoice = { value: string; label: string; uid?: string; hue?: number };
++
++// Resolve collisions across all three columns before filtering the table.
++function pillHues(keys: string[]) {
++  const hues = new Map<string, number>();
++  const used = new Set<number>();
++  const slots = Math.max(12, keys.length);
++  for (const key of keys.sort()) {
++    let hash = 0;
++    for (const char of key)
++      hash = (Math.imul(hash, 31) + char.charCodeAt(0)) >>> 0;
++    let slot = hash % slots;
++    while (used.has(slot)) slot = (slot + 1) % slots;
++    used.add(slot);
++    hues.set(key, (slot * 360) / slots);
++  }
++  return hues;
++}
++
++function BindingPill({
++  label,
++  value,
++  choices,
++  onChange,
++  locked,
++}: {
++  label: string;
++  value: string;
++  choices: PillChoice[];
++  onChange?: (value: string) => void;
++  locked?: string;
++}) {
++  const { t } = useLingui();
++  const current = choices.find((c) => c.value === value);
++  const name = current?.label || 'UID ' + value;
++  const detail = current?.uid ? name + ' · ' + current.uid : name;
++  const title = locked ? locked + ' · ' + detail : detail;
++  const hue = current?.hue;
++  const style =
++    hue === undefined
++      ? undefined
++      : ({ '--pill-hue': String(hue) } as React.CSSProperties);
++  const classes = cn(
++    'inline-flex max-w-full items-center gap-1.5 rounded-full px-2.5 py-1.5 align-middle text-xs font-medium leading-4',
++    hue === undefined
++      ? 'bg-muted text-muted-foreground'
++      : 'bg-[hsl(var(--pill-hue)_75%_52%/0.13)] text-[hsl(var(--pill-hue)_75%_30%)] dark:text-[hsl(var(--pill-hue)_80%_78%)] dark:bg-[hsl(var(--pill-hue)_75%_60%/0.2)]',
++    !locked &&
++      'cursor-pointer transition-shadow hover:ring-1 hover:ring-current/40 focus-visible:outline-2 focus-visible:outline-primary data-[state=open]:ring-1',
++  );
++  const content = (
++    <>
++      {locked ? (
++        <LockKeyhole className="size-3 shrink-0" />
++      ) : hue === undefined ? (
++        <Plus className="size-3 shrink-0" />
++      ) : (
++        <span className="size-1.5 shrink-0 rounded-full bg-current" />
++      )}
++      <span className="truncate">{name}</span>
++    </>
++  );
++  if (locked)
++    return (
++      <span className={classes} style={style} title={title}>
++        <span className="sr-only">{locked} · </span>
++        {content}
++      </span>
++    );
++  return (
++    <Select value={value} onValueChange={onChange}>
++      <PillTrigger
++        aria-label={label}
++        aria-description={detail}
++        title={title}
++        className={classes}
++        style={style}
++      >
++        {content}
++      </PillTrigger>
++      <SelectContent align="start" className="min-w-44 max-w-[min(22rem,90vw)]">
++        {!current && (
++          <SelectItem disabled value={value}>
++            {t`Unavailable`} · {name}
++          </SelectItem>
++        )}
++        {choices.map((c) => (
++          <SelectItem key={c.value} value={c.value} textValue={c.label}>
++            <span className="flex min-w-0 items-center gap-2">
++              <span
++                className="size-2 shrink-0 rounded-full bg-muted-foreground/40"
++                style={
++                  c.hue === undefined
++                    ? undefined
++                    : { backgroundColor: 'hsl(' + c.hue + ' 68% 53%)' }
++                }
++              />
++              <span className="truncate">{c.label}</span>
++              {c.uid && (
++                <span className="text-xs tabular-nums text-muted-foreground">
++                  {c.uid}
++                </span>
++              )}
++            </span>
++          </SelectItem>
++        ))}
++      </SelectContent>
++    </Select>
++  );
++}
++
++export function BiliupTables({
++  control,
++  streamers,
++  accounts,
++  showStreamers,
++}: {
++  control: Control;
++  streamers: Room[];
++  accounts: { uid: string; name: string }[];
++  showStreamers: boolean;
++}) {
++  const { t } = useLingui();
++  const { setValue } = useFormContext();
++  const { fields, prepend, remove } = useFieldArray({
++    control,
++    name: 'groups',
++  });
++  const groups = (useWatch({ control, name: 'groups' }) ?? []) as Group[];
++  const [editing, setEditing] = useState<string>();
++  const [groupSearch, setGroupSearch] = useState('');
++  const [roomSearch, setRoomSearch] = useState('');
++  const [deleting, setDeleting] = useState<number>();
++  const query = showStreamers ? roomSearch : groupSearch;
++  const needle = query.trim().toLowerCase();
++  const assigned = new Map(
++    groups.flatMap((g, i) => g.members.map((id) => [id, i] as const)),
++  );
++  const names = new Map(streamers.map((r) => [r.id, r.name]));
++  const bindings = useWatch({ control, name: 'bindings' }) as
++    | Record<string, Partial<Group>>
++    | undefined;
++  const account = (g?: Pick<Group, 'account'>) =>
++    g?.account
++      ? (accounts.find((a) => a.uid === g.account)?.name ?? 'UID ' + g.account)
++      : t`Not set`;
++  const collection = (g?: Partial<Group>) =>
++    g?.season_id === 0 ? t`Off` : (g?.season_id ?? '—');
++  const rows = groups
++    .map((_, i) => i)
++    .filter((i) => {
++      const g = groups[i];
++      if (editing && editing === fields[i]?.id) return true;
++      return [
++        g.name,
++        account(g),
++        g.season_id,
++        ...(g.unresolved ?? []),
++        ...g.members.map((id) => names.get(id)),
++      ]
++        .join(' ')
++        .toLowerCase()
++        .includes(needle);
++    });
++  const rooms = streamers.filter((r) =>
++    (
++      r.name +
++      ' ' +
++      r.url +
++      ' ' +
++      (groups[assigned.get(r.id) ?? -1]?.name ?? '')
++    )
++      .toLowerCase()
++      .includes(needle),
++  );
++  const assign = (room: string, target: number) => {
++    const old = assigned.get(room);
++    if (old === target) return;
++    if (old !== undefined)
++      setValue(
++        'groups.' + old + '.members',
++        groups[old].members.filter((id) => id !== room),
++        { shouldDirty: true },
++      );
++    if (target >= 0)
++      setValue(
++        'groups.' + target + '.members',
++        [...groups[target].members, room],
++        { shouldDirty: true },
++      );
++  };
++  const backups = useBackups();
++  const groupKey = (g: Group, i: number) =>
++    'group:' + (g.group_id || g.name || i);
++  const hues = pillHues([
++    ...groups.map(groupKey),
++    ...accounts.map((a) => 'post:' + a.uid),
++    ...(backups.data ?? []).map((a) => 'backup:' + a.uid),
++  ]);
++  const groupChoices = [
++    { value: '-1', label: t`Ungrouped` },
++    ...groups.map((g, i) => ({
++      value: String(i),
++      label: g.name || t`New group`,
++      hue: hues.get(groupKey(g, i)),
++    })),
++  ];
++  const accountChoices = (
++    items: typeof accounts,
++    prefix: string,
++    empty: string,
++  ): PillChoice[] => [
++    { value: 'unset', label: empty },
++    ...items.map((a) => ({
++      value: a.uid,
++      label: a.name || 'UID ' + a.uid,
++      uid: a.uid,
++      hue: hues.get(prefix + a.uid),
++    })),
++  ];
++  const choices = {
++    account: accountChoices(accounts, 'post:', t`Not set`),
++    backup_account: accountChoices(
++      backups.data ?? [],
++      'backup:',
++      t`Auto (single account)`,
++    ),
++  };
++  const defaults = useWatch({ control, name: 'defaults' }) as
++    | Partial<Group>
++    | undefined;
++  const groupDefaults = useWatch({ control, name: 'groupDefaults' }) as
++    | Partial<Group>
++    | undefined;
++  const defaultName = t`Default`;
++  const defaultBase = showStreamers ? 'defaults.' : 'groupDefaults.';
++  const defaultLabel = showStreamers ? t`Streamer defaults` : t`Group defaults`;
++  const cells = (base: string, name: string, group?: Group) =>
++    (['account', 'backup_account'] as const).map((key) => {
++      const list = choices[key];
++      const uid = (group || !showStreamers ? groupDefaults : defaults)?.[key];
++      const selected = list.find((c) => c.value === uid);
++      const fallback = uid ? (selected?.label ?? 'UID ' + uid) : list[0].label;
++      const props = {
++        label:
++          (key === 'account' ? t`Posting account` : t`Backup account`) +
++          ' · ' +
++          name,
++        choices:
++          base === defaultBase
++            ? list
++            : [
++                {
++                  value: 'unset',
++                  label: defaultName + '（' + fallback + '）',
++                  hue: selected?.hue,
++                },
++                ...list.slice(1),
++              ],
++      };
++      return (
++        <TableCell key={key}>
++          {group ? (
++            <BindingPill
++              {...props}
++              value={group[key] || 'unset'}
++              locked={t`Set in group` + ' · ' + group.name}
++            />
++          ) : (
++            <Controller
++              control={control}
++              name={base + key}
++              render={({ field }) => (
++                <BindingPill
++                  {...props}
++                  value={String(field.value || 'unset')}
++                  onChange={(v) => field.onChange(v === 'unset' ? '' : v)}
++                />
++              )}
++            />
++          )}
++        </TableCell>
++      );
++    });
++  const pages = useQueries({
++    queries: Array.from(
++      { length: showStreamers ? Math.ceil(streamers.length / 100) : 0 },
++      (_, i) => ({
++        ...streamersListQueryOptions({ page: i + 1, size: 100 }),
++        staleTime: 60000,
++        retry: false,
++      }),
++    ),
++  });
++  const avatars = new Map(
++    pages.flatMap(
++      (page) =>
++        page.data?.items.map((room) => [room.id, room.avatar_url] as const) ??
++        [],
++    ),
++  );
++  const heading = showStreamers ? t`Streamers` : t`Groups`;
++  const placeholder = showStreamers
++    ? t`Search by streamer name or room URL`
++    : t`Search groups or members`;
++  return (
++    <section className="min-w-0 overflow-hidden rounded-xl border border-border/70 bg-card-surface">
++      <div className="flex flex-wrap items-center gap-3 p-4">
++        <h2 className="mr-auto flex items-center gap-2 text-sm font-semibold">
++          {showStreamers ? (
++            <Users className="size-4 text-primary" />
++          ) : (
++            <Layers className="size-4 text-primary" />
++          )}
++          {heading}
++          <span className="rounded-md bg-muted px-2 py-0.5 text-xs tabular-nums text-muted-foreground">
++            {showStreamers ? rooms.length : rows.length}
++          </span>
++        </h2>
++        <div className="relative order-last w-full @xl:order-none @xl:w-60">
++          <Search className="absolute top-2.5 left-3 size-4 text-muted-foreground" />
++          <Input
++            type="search"
++            className="pl-9"
++            value={query}
++            onChange={(e) =>
++              (showStreamers ? setRoomSearch : setGroupSearch)(e.target.value)
++            }
++            placeholder={placeholder}
++            aria-label={placeholder}
++          />
++        </div>
++        {!showStreamers && (
++          <Button
++            size="sm"
++            type="button"
++            onClick={() => {
++              setGroupSearch('');
++              prepend(
++                {
++                  name: '',
++                  members: [],
++                  watermark: 'inherit',
++                  no_disturbance: 'inherit',
++                },
++                { focusName: 'groups.0.name' },
++              );
++            }}
++          >
++            <Plus />
++            <Trans>Add group</Trans>
++          </Button>
++        )}
++      </div>
++      <Table
++        aria-label={heading}
++        className="table-fixed min-w-[50rem] border-t [&_td]:px-3 [&_td]:py-3 [&_th]:px-3 [&_th]:text-xs [&_th]:text-muted-foreground"
++      >
++        <TableHeader className="bg-muted/50">
++          <TableRow>
++            {showStreamers ? (
++              <>
++                <TableHead className="w-[21%]">
++                  <Trans>Streamer</Trans>
++                </TableHead>
++                <TableHead>
++                  <Trans>Assigned group</Trans>
++                </TableHead>
++              </>
++            ) : (
++              <>
++                <TableHead className="w-[20%]">
++                  <Trans>Group name</Trans>
++                </TableHead>
++                <TableHead>
++                  <Trans>Members</Trans>
++                </TableHead>
++              </>
++            )}
++            <TableHead className={showStreamers ? 'w-[20%]' : 'w-[20%]'}>
++              <Trans>Posting account</Trans>
++            </TableHead>
++            <TableHead className="w-[21%]">
++              <Trans>Backup account</Trans>
++            </TableHead>
++            <TableHead className="hidden w-[10%] @4xl:table-cell">
++              <Trans>Collection ID</Trans>
++            </TableHead>
++            <TableHead
++              className={
++                showStreamers ? 'w-16 text-center' : 'w-[5.75rem] text-center'
++              }
++            >
++              <Trans>Actions</Trans>
++            </TableHead>
++          </TableRow>
++        </TableHeader>
++        <TableBody>
++          <TableRow className="bg-primary/5">
++            <TableCell colSpan={2} className="font-semibold text-primary">
++              {defaultLabel}
++            </TableCell>
++            {cells(defaultBase, defaultLabel)}
++            <TableCell className="hidden @4xl:table-cell" />
++            <TableCell className="text-center">
++              <SettingsButton
++                control={control}
++                base="defaults."
++                name={defaultLabel}
++                title={t`Shared default upload path`}
++              />
++            </TableCell>
++          </TableRow>
++          {showStreamers
++            ? rooms.map((r) => {
++                const owner = assigned.get(r.id);
++                const group = groups[owner ?? -1];
++                const personal = bindings?.[r.id];
++                const base = 'bindings.' + r.id + '.';
++                return (
++                  <TableRow key={r.id}>
++                    <TableCell>
++                      <div className="flex min-w-0 items-center gap-2">
++                        <StreamerAvatar
++                          src={avatars.get(r.id)}
++                          name={r.name}
++                          className="size-8 shrink-0"
++                          fallbackClassName="text-xs"
++                        />
++                        <div className="min-w-0">
++                          <span className="block truncate font-medium">
++                            {r.name}
++                          </span>
++                          <span
++                            className="block truncate text-xs text-muted-foreground"
++                            title={r.url}
++                          >
++                            {r.url}
++                          </span>
++                        </div>
++                      </div>
++                    </TableCell>
++                    <TableCell>
++                      <BindingPill
++                        label={
++                          t`Assigned group` + ' · ' + r.name + ' · ' + r.url
++                        }
++                        value={String(owner ?? -1)}
++                        choices={groupChoices}
++                        onChange={(v) => assign(r.id, Number(v))}
++                      />
++                    </TableCell>
++                    {cells(base, r.name + ' · ' + r.url, group)}
++                    <TableCell className="hidden truncate font-mono text-xs @4xl:table-cell">
++                      {collection(group ?? personal)}
++                    </TableCell>
++                    <TableCell className="text-center">
++                      {group ? (
++                        <span
++                          className="inline-flex size-8 items-center justify-center text-muted-foreground"
++                          title={t`Set in group` + ' · ' + group.name}
++                        >
++                          <LockKeyhole
++                            className="size-4"
++                            aria-label={t`Set in group`}
++                          />
++                        </span>
++                      ) : (
++                        <SettingsButton
++                          control={control}
++                          base={base}
++                          title={t`Streamer settings`}
++                          name={r.name + ' · ' + r.url}
++                        />
++                      )}
++                    </TableCell>
++                  </TableRow>
++                );
++              })
++            : rows.map((i) => {
++                const g = groups[i];
++                const base = 'groups.' + i + '.';
++                const name = g.name || t`New group`;
++                const invalid =
++                  !g.name.trim() ||
++                  groups.some(
++                    (other, n) =>
++                      n !== i && other.name.trim() === g.name.trim(),
++                  );
++                return (
++                  <TableRow key={fields[i]?.id ?? i}>
++                    <TableCell>
++                      <Controller
++                        control={control}
++                        name={base + 'name'}
++                        render={({ field }) => (
++                          <Input
++                            {...field}
++                            aria-label={t`Group name` + ' · ' + (i + 1)}
++                            onFocus={() => setEditing(fields[i]?.id)}
++                            onBlur={() => {
++                              field.onBlur();
++                              setEditing(undefined);
++                            }}
++                            aria-invalid={invalid}
++                            title={name}
++                            placeholder={t`Group name`}
++                            className="h-8 min-w-0 border-transparent bg-transparent px-1 text-sm font-medium shadow-none hover:border-input focus-visible:bg-background"
++                          />
++                        )}
++                      />
++                    </TableCell>
++                    <TableCell>
++                      <MemberPicker
++                        group={g}
++                        index={i}
++                        groups={groups}
++                        rooms={streamers}
++                        assigned={assigned}
++                        control={control}
++                      />
++                    </TableCell>
++                    {cells(base, name)}
++                    <TableCell className="hidden truncate font-mono text-xs @4xl:table-cell">
++                      {collection(g)}
++                    </TableCell>
++                    <TableCell>
++                      <div className="flex items-center justify-center gap-1">
++                        <SettingsButton
++                          control={control}
++                          base={base}
++                          title={t`Group settings`}
++                          name={name}
++                        />
++                        <Button
++                          type="button"
++                          variant="ghost"
++                          size="icon"
++                          className="size-8 text-muted-foreground hover:text-destructive"
++                          onClick={() => setDeleting(i)}
++                          title={t`Remove group`}
++                          aria-label={t`Remove group` + ' · ' + name}
++                        >
++                          <Trash2 />
++                        </Button>
++                      </div>
++                    </TableCell>
++                  </TableRow>
++                );
++              })}
++          {!(showStreamers ? rooms : rows).length && (
++            <TableRow>
++              <TableCell
++                colSpan={6}
++                className="h-32 text-center whitespace-normal text-muted-foreground"
++              >
++                {showStreamers ? (
++                  <Trans>No matching streamers</Trans>
++                ) : groupSearch ? (
++                  <Trans>No matching groups</Trans>
++                ) : (
++                  <Trans>Add a group to assign streamers.</Trans>
++                )}
++              </TableCell>
++            </TableRow>
++          )}
++        </TableBody>
++      </Table>
++      <ConfirmDialog
++        open={deleting !== undefined}
++        onOpenChange={(open) => {
++          if (!open) setDeleting(undefined);
++        }}
++        title={<Trans>Remove group</Trans>}
++        description={
++          <Trans>
++            Saving removes this group and its memberships. Streamers and
++            submitted videos will remain.
++          </Trans>
++        }
++        onConfirm={() => {
++          if (deleting !== undefined) remove(deleting);
++          setDeleting(undefined);
++        }}
++      />
++    </section>
++  );
++}
+diff --git a/rust-srec/frontend/src/components/pipeline/presets/processors/registry.ts b/rust-srec/frontend/src/components/pipeline/presets/processors/registry.ts
+index d6e6e7b976ef92d7db391f1742ba014462841f8a..3ff8179dea2e9581cf7b48635dc9c0aa0dffd867 100644
+--- a/rust-srec/frontend/src/components/pipeline/presets/processors/registry.ts
++++ b/rust-srec/frontend/src/components/pipeline/presets/processors/registry.ts
+@@ -5,7 +5,9 @@ import {
+   MergeConfigSchema,
+   RcloneConfigSchema,
+   RshipConfigSchema,
++  BiliupConfigSchema,
+   BaiduPcsConfigSchema,
++  BaiduPcsCleanupConfigSchema,
+   AliyunPanConfigSchema,
+   CloudDrive2ConfigSchema,
+   ThumbnailConfigSchema,
+@@ -130,6 +132,24 @@ const PROCESSOR_REGISTRY: Record<ProcessorType, ProcessorDefinition> = {
+     schema: RshipConfigSchema,
+     component: RshipConfigForm,
+   },
++  baidupcs_cleanup: {
++    ...PROCESSOR_META.baidupcs_cleanup,
++    schema: BaiduPcsCleanupConfigSchema,
++    component: lazy(() =>
++      import('./baidupcs-config-form').then((m) => ({
++        default: m.BaiduPcsCleanupConfigForm,
++      })),
++    ),
++  },
++  biliup: {
++    ...PROCESSOR_META.biliup,
++    schema: BiliupConfigSchema,
++    component: lazy(() =>
++      import('./biliup-config-form').then((m) => ({
++        default: m.BiliupConfigForm,
++      })),
++    ),
++  },
+   baidupcs: {
+     ...PROCESSOR_META.baidupcs,
+     schema: BaiduPcsConfigSchema,
+@@ -183,6 +203,18 @@ export function getProcessorFormValues(
+   config?: unknown,
+ ): Record<string, unknown> {
+   const seeded = getSchemaDefaultValues(definition?.schema);
++  // New burn-in presets and explicit resets use the built-in x264 profile.
++  // Existing configs without a mode retain their original quality settings.
++  if (definition?.schema === AssBurninConfigSchema && config === undefined) {
++    return {
++      ...seeded,
++      rate_control: 'source',
++      encoder_threads: 13,
++      preset: 'superfast',
++      output_extension: 'mp4',
++      output_suffix: '',
++    };
++  }
+   return config !== null && typeof config === 'object' && !Array.isArray(config)
+     ? { ...seeded, ...config }
+     : seeded;
+diff --git a/rust-srec/frontend/src/components/pipeline/workflows/flow-editor/file-flow.ts b/rust-srec/frontend/src/components/pipeline/workflows/flow-editor/file-flow.ts
+index 73fa676836b91114f668386909031f4883a458f3..65bee1d144d7956e5f0b55913247f2beab60b470 100644
+--- a/rust-srec/frontend/src/components/pipeline/workflows/flow-editor/file-flow.ts
++++ b/rust-srec/frontend/src/components/pipeline/workflows/flow-editor/file-flow.ts
+@@ -239,7 +239,7 @@ function stepOutputTokens(
+       if (hasKind('video') && stage !== 'segment') {
+         out.push({
+           kind: 'video',
+-          format: ext ? formatExt(ext) : inputVideoFormat,
++          format: ext && ext !== 'source' ? formatExt(ext) : inputVideoFormat,
+         });
+       }
+       if (asBool(config.passthrough_inputs) !== false) {
+@@ -274,6 +274,9 @@ function stepOutputTokens(
+         consumesInputsDirectly: moves,
+       });
+     }
++    case 'baidupcs_cleanup':
++      return flowResult(asBool(config.passthrough) === false ? [] : received);
++    case 'biliup':
+     case 'baidupcs':
+     case 'aliyunpan':
+     case 'clouddrive2': {
+diff --git a/rust-srec/frontend/src/components/sessions/biliup-history.tsx b/rust-srec/frontend/src/components/sessions/biliup-history.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..1add43d0df89da38dd92b5dd68386af3a03443f4
+--- /dev/null
++++ b/rust-srec/frontend/src/components/sessions/biliup-history.tsx
+@@ -0,0 +1,210 @@
++import { useState } from 'react';
++import { useQuery } from '@tanstack/react-query';
++import { Trans } from '@lingui/react/macro';
++import { useLingui } from '@lingui/react';
++import { msg } from '@lingui/core/macro';
++import { toast } from 'sonner';
++import { z } from 'zod';
++import { Button } from '@/components/ui/button';
++import { Card, CardHeader, CardContent, CardTitle } from '@/components/ui/card';
++import { biliupAction } from '@/server/functions/biliup';
++
++const part = z.object({
++  article: z.string(),
++  uid: z.string(),
++  group: z.string(),
++  day: z.string(),
++  version: z.string(),
++  path: z.string(),
++  bvid: z.string().nullable(),
++  status: z.string(),
++  season: z.string().nullable(),
++  error: z.string().nullable(),
++});
++type Part = z.infer<typeof part>;
++
++export function BiliupHistory({
++  sessionId,
++  submission,
++}: {
++  sessionId: string;
++  submission?: string;
++}) {
++  const { i18n } = useLingui();
++  const [busy, setBusy] = useState(false);
++  const history = useQuery({
++    queryKey: ['biliup', 'history', sessionId],
++    queryFn: async () =>
++      z.array(part).parse(
++        await biliupAction({
++          data: { action: 'history', session_id: sessionId },
++        }),
++      ),
++    retry: false,
++    refetchInterval: 30000,
++  });
++  if (history.isError)
++    return (
++      <Button variant="outline" onClick={() => void history.refetch()}>
++        <Trans>Reload Bilibili submissions</Trans>
++      </Button>
++    );
++  if (!history.data?.length) return null;
++  const groups: Record<string, Part[]> = {};
++  for (const row of history.data) {
++    if (!submission || (row.bvid || row.article) === submission)
++      (groups[row.article] ??= []).push(row);
++  }
++  const update = async (action: 'season' | 'reset' | 'confirm', row: Part) => {
++    let bvid: string | undefined;
++    if (action === 'confirm') {
++      const entered = window.prompt(
++        i18n._(
++          msg`Check this exact part in the creator centre first, then enter its BVID. This marks it as uploaded.`,
++        ),
++        row.bvid ?? '',
++      );
++      if (!entered) return;
++      bvid = entered.trim();
++    }
++    if (
++      action === 'reset' &&
++      !window.confirm(
++        i18n._(
++          msg`Only continue if the creator centre has no copy of this part. Retrying the workflow can otherwise duplicate the upload.`,
++        ),
++      )
++    )
++      return;
++    setBusy(true);
++    try {
++      await biliupAction({
++        data: {
++          action,
++          session_id: sessionId,
++          path: row.path,
++          article: row.article,
++          bvid,
++        },
++      });
++      toast.success(i18n._(msg`Updated`));
++    } catch (e) {
++      toast.error(e instanceof Error ? e.message : String(e));
++    } finally {
++      await history.refetch();
++      setBusy(false);
++    }
++  };
++  return (
++    <Card>
++      <CardHeader>
++        <CardTitle>
++          <Trans>Bilibili submissions</Trans>
++        </CardTitle>
++      </CardHeader>
++      <CardContent className="space-y-3">
++        {Object.entries(groups).map(([key, rows]) => {
++          if (!rows?.length) return null;
++          const first = rows[0];
++          const bv = first.bvid;
++          return (
++            <div key={key} className="space-y-2 rounded-lg border p-3">
++              <div className="flex flex-wrap items-center gap-2 text-sm">
++                <b>
++                  {first.group} ·{' '}
++                  {first.version === 'danmu' ? (
++                    <Trans>With chat</Trans>
++                  ) : (
++                    <Trans>Without chat</Trans>
++                  )}
++                </b>
++                <span>
++                  {first.day} · UID {first.uid}
++                </span>
++                {bv && (
++                  <>
++                    <a
++                      className="text-primary underline"
++                      href={'https://www.bilibili.com/video/' + bv}
++                      target="_blank"
++                      rel="noreferrer"
++                    >
++                      {bv}
++                    </a>
++                    <Button
++                      variant="outline"
++                      size="sm"
++                      onClick={() => void navigator.clipboard.writeText(bv)}
++                    >
++                      <Trans>Copy BVID</Trans>
++                    </Button>
++                  </>
++                )}
++                {first.season === 'done' ? (
++                  <Trans>In collection</Trans>
++                ) : (
++                  bv &&
++                  first.season && (
++                    <Button
++                      disabled={busy}
++                      size="sm"
++                      variant="outline"
++                      onClick={() => void update('season', first)}
++                    >
++                      <Trans>Retry collection only</Trans>
++                    </Button>
++                  )
++                )}
++              </div>
++              {first.error && (
++                <p className="text-sm text-destructive">{first.error}</p>
++              )}
++              <details>
++                <summary className="cursor-pointer text-sm">
++                  <Trans>Confirmed parts in this session</Trans> ·{' '}
++                  {rows.filter((r) => r.status === 'done').length}/{rows.length}
++                </summary>
++                {rows.map((r) => (
++                  <div
++                    key={r.path}
++                    className="flex flex-wrap items-center gap-2 py-2 text-sm"
++                  >
++                    <span className="break-all">
++                      {r.path.split(/[\\\\/]/).pop()}
++                    </span>
++                    {r.status === 'done' ? (
++                      <Trans>Uploaded</Trans>
++                    ) : r.status === 'retry' ? (
++                      <Trans>Ready to retry</Trans>
++                    ) : (
++                      <>
++                        <span className="text-amber-600">
++                          <Trans>Unconfirmed</Trans>
++                        </span>
++                        <Button
++                          disabled={busy}
++                          size="sm"
++                          onClick={() => void update('confirm', r)}
++                        >
++                          <Trans>Confirm existing part</Trans>
++                        </Button>
++                        <Button
++                          disabled={busy}
++                          size="sm"
++                          variant="outline"
++                          onClick={() => void update('reset', r)}
++                        >
++                          <Trans>Allow another attempt</Trans>
++                        </Button>
++                      </>
++                    )}
++                  </div>
++                ))}
++              </details>
++            </div>
++          );
++        })}
++      </CardContent>
++    </Card>
++  );
++}
+diff --git a/rust-srec/frontend/src/components/sessions/overview-tab.tsx b/rust-srec/frontend/src/components/sessions/overview-tab.tsx
+index 0f67a0bda55a95bfd777e7b45fa4284d2effd7b4..8ea81b2c44837b03c5141f2980df86d32bda4c1a 100644
+--- a/rust-srec/frontend/src/components/sessions/overview-tab.tsx
++++ b/rust-srec/frontend/src/components/sessions/overview-tab.tsx
+@@ -1,3 +1,4 @@
++import { BiliupHistory } from './biliup-history';
+ import React, { Suspense, useEffect, useState } from 'react';
+ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+ import { StreamerAvatar } from '@/components/shared/streamer-avatar';
+@@ -110,6 +111,7 @@ export function OverviewTab({
+       transition={{ delay: 0.2 }}
+       className="@container space-y-8"
+     >
++      <BiliupHistory sessionId={session.id} />
+       {/* Columns follow this tab's own width: the page pads itself heavily and sits beside the
+           app sidebar, so viewport breakpoints overestimate the room. */}
+       <Card className="relative overflow-hidden">
+diff --git a/rust-srec/frontend/src/components/streamers/streamer-editor.tsx b/rust-srec/frontend/src/components/streamers/streamer-editor.tsx
+index 2477e13ef388231cc70a84664a632a05d76d7bab..8b85d2cba47e0493ede7573cafff376780658d3c 100644
+--- a/rust-srec/frontend/src/components/streamers/streamer-editor.tsx
++++ b/rust-srec/frontend/src/components/streamers/streamer-editor.tsx
+@@ -36,6 +36,7 @@ import { useStreamerForm, StreamerPayload } from '@/hooks/use-streamer-form';
+ import { getStreamer } from '@/server/functions';
+ 
+ import { StreamerIdentityFields } from './config/streamer-identity-fields';
++import { StreamerBiliupGroups } from '@/components/pipeline/biliup-groups';
+ import { StreamerGeneralSettings } from './config/streamer-general-settings';
+ import { StreamerConfiguration } from './config/streamer-configuration';
+ import { StreamerTabs, StreamerTab } from './config/streamer-tabs';
+@@ -174,6 +175,9 @@ export function StreamerEditor({
+             // Collected in step 1 of the wizard.
+             hideIdentityFields={mode === 'create'}
+           />
++          {mode === 'edit' && streamer && (
++            <StreamerBiliupGroups streamerId={streamer.id} />
++          )}
+         </TabCard>
+       ),
+     },
+diff --git a/rust-srec/frontend/src/lib/__tests__/menu-list.test.ts b/rust-srec/frontend/src/lib/__tests__/menu-list.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..8d6412793b807169869046a54ae131b38331591e
+--- /dev/null
++++ b/rust-srec/frontend/src/lib/__tests__/menu-list.test.ts
+@@ -0,0 +1,15 @@
++import { testI18n } from '@/test/render';
++import { getMenuList } from '../menu-list';
++it.each(['biliup', 'presets', 'jobs'])(
++  'keeps %s directly accessible without highlighting Pipeline',
++  (slug) => {
++    const href = '/pipeline/' + slug;
++    const menus = getMenuList(href + '/detail', testI18n()).flatMap(
++      (g) => g.menus,
++    );
++    expect(menus.filter((m) => m.href === href)).toHaveLength(1);
++    const pipeline = menus.find((m) => m.href === '/pipeline');
++    expect(pipeline?.active).toBe(false);
++    expect(pipeline?.submenus?.some((s) => s.href === href)).toBe(false);
++  },
++);
+diff --git a/rust-srec/frontend/src/lib/menu-list.ts b/rust-srec/frontend/src/lib/menu-list.ts
+index 5c158cff428d661e07e4025f141a987eb1439dd3..6bb5f8973a0b2e0c68eaee3417ff9d2bf61b9780 100644
+--- a/rust-srec/frontend/src/lib/menu-list.ts
++++ b/rust-srec/frontend/src/lib/menu-list.ts
+@@ -1,4 +1,5 @@
+ import {
++  CloudUpload,
+   Users,
+   Settings,
+   LayoutGrid,
+@@ -38,7 +39,11 @@ type Group = {
+   menus: Menu[];
+ };
+ 
+-export function getMenuList(_pathname: string, i18n: I18n): Group[] {
++export function isTopLevelPipelinePage(pathname: string) {
++  return /^\/pipeline\/(biliup|presets|jobs)(?:\/|$)/.test(pathname);
++}
++
++export function getMenuList(pathname: string, i18n: I18n): Group[] {
+   return [
+     {
+       groupLabel: '',
+@@ -74,6 +79,24 @@ export function getMenuList(_pathname: string, i18n: I18n): Group[] {
+           submenus: [],
+         },
+         {
++          href: '/pipeline/biliup',
++          label: i18n._(msg`Publishing and backups`),
++          icon: CloudUpload,
++        },
++        {
++          href: '/pipeline/presets',
++          label: i18n._(msg`Action presets`),
++          icon: Settings2,
++        },
++        {
++          href: '/pipeline/jobs',
++          label: i18n._(msg`Jobs`),
++          icon: ListTodo,
++        },
++        {
++          active:
++            !isTopLevelPipelinePage(pathname) &&
++            (pathname === '/pipeline' || pathname.startsWith('/pipeline/')),
+           href: '/pipeline',
+           label: i18n._(msg`Pipeline`),
+           icon: Workflow,
+@@ -83,21 +106,11 @@ export function getMenuList(_pathname: string, i18n: I18n): Group[] {
+               label: i18n._(msg`Recipes`),
+               icon: BookOpen,
+             },
+-            {
+-              href: '/pipeline/presets',
+-              label: i18n._(msg`Action presets`),
+-              icon: Settings2,
+-            },
+             {
+               href: '/pipeline/workflows',
+               label: i18n._(msg`Workflows`),
+               icon: GitBranch,
+             },
+-            {
+-              href: '/pipeline/jobs',
+-              label: i18n._(msg`Jobs`),
+-              icon: ListTodo,
+-            },
+             {
+               href: '/pipeline/outputs',
+               label: i18n._(msg`Outputs`),
+diff --git a/rust-srec/frontend/src/routes/_authed/_dashboard/pipeline/biliup.lazy.tsx b/rust-srec/frontend/src/routes/_authed/_dashboard/pipeline/biliup.lazy.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..382ddecc559daceb5406ba50553ddeea4fa46c9f
+--- /dev/null
++++ b/rust-srec/frontend/src/routes/_authed/_dashboard/pipeline/biliup.lazy.tsx
+@@ -0,0 +1,277 @@
++import { createLazyFileRoute, Link } from '@tanstack/react-router';
++import { useQuery } from '@tanstack/react-query';
++import { useState } from 'react';
++import {
++  CloudUpload,
++  HardDrive,
++  History,
++  Users,
++  Layers,
++  UserRound,
++  LoaderCircle,
++} from 'lucide-react';
++import { Trans } from '@lingui/react/macro';
++import { z } from 'zod';
++import { DashboardHeader } from '@/components/shared/dashboard-header';
++import {
++  BiliupAccounts,
++  BiliupGroups,
++} from '@/components/pipeline/biliup-groups';
++import {
++  Table,
++  TableHeader,
++  TableRow,
++  TableHead,
++  TableBody,
++  TableCell,
++} from '@/components/ui/table';
++import { BackupAccounts } from '@/components/pipeline/presets/processors/backup-accounts';
++import { BiliupHistory } from '@/components/sessions/biliup-history';
++import { Button } from '@/components/ui/button';
++import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
++import { biliupAction } from '@/server/functions/biliup';
++
++export const Route = createLazyFileRoute('/_authed/_dashboard/pipeline/biliup')(
++  { component: Publishing },
++);
++function Recent() {
++  const [expanded, setExpanded] = useState<string>();
++  const [offset, setOffset] = useState(0);
++  const { data, isError, refetch } = useQuery({
++    queryKey: ['biliup', 'recent', offset],
++    refetchInterval: 30000,
++    queryFn: async () =>
++      z
++        .array(
++          z.object({
++            id: z.string(),
++            bvid: z.string().nullable(),
++            sessions: z.array(
++              z.object({
++                id: z.string(),
++                streamer: z.string(),
++                start: z.number().nullable(),
++                parts: z.number(),
++                completed: z.number(),
++              }),
++            ),
++          }),
++        )
++        .parse(await biliupAction({ data: { action: 'recent', offset } })),
++  });
++  if (isError)
++    return (
++      <Button onClick={() => void refetch()}>
++        <Trans>Retry</Trans>
++      </Button>
++    );
++  if (!data)
++    return (
++      <LoaderCircle className="mx-auto my-10 size-5 animate-spin text-muted-foreground" />
++    );
++  if (!data.length)
++    return (
++      <div className="flex flex-col items-center rounded-xl border border-dashed bg-card-surface px-4 py-14 text-center">
++        <div className="mb-4 rounded-2xl bg-primary/10 p-3 text-primary">
++          <History className="size-6" />
++        </div>
++        <h2 className="text-sm font-semibold">
++          <Trans>No submissions yet</Trans>
++        </h2>
++        <p className="mt-1 text-sm text-muted-foreground">
++          <Trans>
++            Submitted videos and collection updates will appear here.
++          </Trans>
++        </p>
++      </div>
++    );
++  return (
++    <div className="space-y-4">
++      <div className="overflow-hidden rounded-xl border bg-card-surface">
++        <Table className="min-w-[41rem] [&_td]:px-4 [&_th]:px-4">
++          <TableHeader className="bg-muted/50">
++            <TableRow>
++              <TableHead>BVID</TableHead>
++              <TableHead>
++                <Trans>Recording sessions</Trans>
++              </TableHead>
++              <TableHead>
++                <Trans>Streamers</Trans>
++              </TableHead>
++              <TableHead className="text-right">
++                <Trans>Completed parts</Trans>
++              </TableHead>
++            </TableRow>
++          </TableHeader>
++          {data.slice(0, 10).map((item) => (
++            <TableBody key={item.id} className="border-b last:border-b-0">
++              {item.sessions.map((session, index) => (
++                <TableRow key={session.id}>
++                  {index === 0 && (
++                    <TableCell
++                      rowSpan={item.sessions.length}
++                      className="border-r align-top py-4"
++                    >
++                      {item.bvid ? (
++                        <a
++                          className="font-mono font-medium text-primary hover:underline"
++                          href={'https://www.bilibili.com/video/' + item.bvid}
++                          target="_blank"
++                          rel="noreferrer"
++                        >
++                          {item.bvid}
++                        </a>
++                      ) : (
++                        <span className="text-muted-foreground">
++                          <Trans>Pending</Trans>
++                        </span>
++                      )}
++                    </TableCell>
++                  )}
++                  <TableCell>
++                    <Link
++                      className="font-medium hover:text-primary hover:underline"
++                      to="/sessions/$sessionId"
++                      params={{ sessionId: session.id }}
++                    >
++                      {session.start
++                        ? new Date(session.start).toLocaleString()
++                        : session.id}
++                    </Link>
++                    {session.start && (
++                      <div
++                        className="font-mono text-xs text-muted-foreground"
++                        title={session.id}
++                      >
++                        {session.id.slice(0, 8)}
++                      </div>
++                    )}
++                  </TableCell>
++                  <TableCell>{session.streamer || '—'}</TableCell>
++                  <TableCell className="text-right">
++                    <Button
++                      size="sm"
++                      variant="outline"
++                      aria-expanded={expanded === item.id + session.id}
++                      onClick={() =>
++                        setExpanded(
++                          expanded === item.id + session.id
++                            ? undefined
++                            : item.id + session.id,
++                        )
++                      }
++                    >
++                      {session.completed} / {session.parts} ·{' '}
++                      <Trans>Details</Trans>
++                    </Button>
++                  </TableCell>
++                </TableRow>
++              ))}
++              {item.sessions
++                .filter((session) => expanded === item.id + session.id)
++                .map((session) => (
++                  <TableRow key={'details' + session.id}>
++                    <TableCell colSpan={4}>
++                      <BiliupHistory
++                        sessionId={session.id}
++                        submission={item.id}
++                      />
++                    </TableCell>
++                  </TableRow>
++                ))}
++            </TableBody>
++          ))}
++        </Table>
++      </div>
++      {(offset > 0 || data.length > 10) && (
++        <div className="flex justify-end gap-2">
++          <Button
++            variant="outline"
++            disabled={!offset}
++            onClick={() => setOffset(offset - 10)}
++          >
++            <Trans>Previous</Trans>
++          </Button>
++          <Button
++            variant="outline"
++            disabled={(data?.length ?? 0) <= 10}
++            onClick={() => setOffset(offset + 10)}
++          >
++            <Trans>Next</Trans>
++          </Button>
++        </div>
++      )}
++    </div>
++  );
++}
++function Publishing() {
++  const [tab, setTab] = useState('streamers');
++  return (
++    <div className="min-w-0 space-y-5">
++      <DashboardHeader
++        icon={CloudUpload}
++        title={<Trans>Publishing and backups</Trans>}
++        subtitle={
++          <Trans>
++            Manage shared groups, publishing accounts and Baidu Netdisk backups.
++          </Trans>
++        }
++      />
++      <Tabs value={tab} onValueChange={setTab} className="min-w-0 gap-4">
++        <TabsList className="grid h-auto w-full grid-cols-3 gap-1 lg:w-fit lg:grid-cols-5 [&_button]:h-8">
++          <TabsTrigger
++            className="px-1 text-xs sm:px-4 sm:text-sm"
++            value="streamers"
++          >
++            <Users className="hidden sm:block" />
++            <Trans>Streamers</Trans>
++          </TabsTrigger>
++          <TabsTrigger
++            className="px-1 text-xs sm:px-4 sm:text-sm"
++            value="groups"
++          >
++            <Layers className="hidden sm:block" />
++            <Trans>Groups</Trans>
++          </TabsTrigger>
++          <TabsTrigger
++            className="px-1 text-xs sm:px-4 sm:text-sm"
++            value="accounts"
++          >
++            <UserRound className="hidden sm:block" />
++            <Trans>Bilibili accounts</Trans>
++          </TabsTrigger>
++          <TabsTrigger
++            className="px-1 text-xs sm:px-4 sm:text-sm"
++            value="backups"
++          >
++            <HardDrive className="hidden sm:block" />
++            <Trans>Baidu Netdisk</Trans>
++          </TabsTrigger>
++          <TabsTrigger
++            className="px-1 text-xs sm:px-4 sm:text-sm"
++            value="history"
++          >
++            <History className="hidden sm:block" />
++            <Trans>Submission list</Trans>
++          </TabsTrigger>
++        </TabsList>
++        <TabsContent
++          value={tab === 'streamers' ? 'streamers' : 'groups'}
++          forceMount
++          className="min-w-0 data-[state=inactive]:hidden"
++        >
++          <BiliupGroups showStreamers={tab === 'streamers'} />
++        </TabsContent>
++        <TabsContent value="accounts">
++          <BiliupAccounts />
++        </TabsContent>
++        <TabsContent value="backups">
++          <BackupAccounts />
++        </TabsContent>
++        <TabsContent value="history">
++          <Recent />
++        </TabsContent>
++      </Tabs>
++    </div>
++  );
++}
+diff --git a/rust-srec/frontend/src/routes/_authed/_dashboard/streamers/new.lazy.tsx b/rust-srec/frontend/src/routes/_authed/_dashboard/streamers/new.lazy.tsx
+index 50642e2bb2ae1807b1860b7802ccac62f2752a19..b3687c2880d6819d3214f14ed70d6ab4aab100b2 100644
+--- a/rust-srec/frontend/src/routes/_authed/_dashboard/streamers/new.lazy.tsx
++++ b/rust-srec/frontend/src/routes/_authed/_dashboard/streamers/new.lazy.tsx
+@@ -20,8 +20,20 @@ function NewStreamerPage() {
+ 
+   const createMutation = useMutation({
+     mutationFn: (data: StreamerPayload) => createStreamer({ data }),
+-    onSuccess: () => {
+-      toast.success(i18n._(msg`Streamer created successfully`));
++    onSuccess: async (streamer) => {
++      try {
++        const { applyNewStreamerDefaults } =
++          await import('@/components/pipeline/biliup-defaults');
++        await applyNewStreamerDefaults(streamer.id);
++        toast.success(i18n._(msg`Streamer created successfully`));
++      } catch {
++        toast.warning(
++          i18n._(
++            msg`Streamer created. Could not apply the default accounts. Check Publishing and backups.`,
++          ),
++        );
++      }
++      void queryClient.invalidateQueries({ queryKey: ['biliup', 'groups'] });
+       void queryClient.invalidateQueries({ queryKey: queryKeys.streamers.all });
+       void invalidateLintReport(queryClient);
+       void navigate({ to: '/streamers' });
+diff --git a/rust-srec/frontend/src/server/functions/biliup.ts b/rust-srec/frontend/src/server/functions/biliup.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..b1df7fb7c6443398fc739a35ad7684e8ca2290fa
+--- /dev/null
++++ b/rust-srec/frontend/src/server/functions/biliup.ts
+@@ -0,0 +1,52 @@
++import { z } from 'zod';
++import { createServerFn } from '@/server/createServerFn';
++import { validateWith } from '../validate';
++import { fetchBackend } from '../api';
++
++const request = z.object({
++  action: z.enum([
++    'groups',
++    'save_groups',
++    'recent',
++    'accounts',
++    'scan_accounts',
++    'import_account',
++    'import_cookie_file',
++    'backups',
++    'check',
++    'forget',
++    'qr',
++    'poll',
++    'history',
++    'season',
++    'confirm',
++    'reset',
++  ]),
++  login: z.json().optional(),
++  bindings: z.json().optional(),
++  previous: z.json().optional(),
++  groups: z.json().optional(),
++  offset: z.number().int().nonnegative().optional(),
++  account: z.string().optional(),
++  fingerprint: z
++    .string()
++    .regex(/^[a-f0-9]{64}$/)
++    .optional(),
++  uid: z.string().optional(),
++  code: z.string().optional(),
++  article: z.string().optional(),
++  session_id: z.string().optional(),
++  path: z.string().optional(),
++  bvid: z.string().optional(),
++});
++export const biliupAction = createServerFn({ method: 'POST' })
++  .validator(validateWith(request))
++  .handler(async ({ data }) => {
++    return z.json().parse(
++      await fetchBackend('/tools/biliup', {
++        method: 'POST',
++        timeoutMs: 180000,
++        body: JSON.stringify(data),
++      }),
++    );
++  });

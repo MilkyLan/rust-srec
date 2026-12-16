@@ -1,0 +1,1032 @@
+diff --git a/rust-srec/crates/srec-api/src/api/models.rs b/rust-srec/crates/srec-api/src/api/models.rs
+index cbed2294f71f5454b219c6f54d7b76e1d6ba8e7e..39efa96da7f349d2f2b36c90353c4f80e5158057 100644
+--- a/rust-srec/crates/srec-api/src/api/models.rs
++++ b/rust-srec/crates/srec-api/src/api/models.rs
+@@ -1088,6 +1088,7 @@ pub struct SessionResponse {
+     pub streamer_avatar: Option<String>,
+     pub title: String,
+     pub titles: Vec<TitleChange>,
++    pub cdn_hosts: Vec<String>,
+     /// Lifecycle audit log for this session, oldest first. One entry per
+     /// state-machine transition (`session_started`, `hysteresis_entered`,
+     /// `session_resumed`, `session_ended`). Empty for sessions that ended
+diff --git a/rust-srec/crates/srec-api/src/api/queries/sessions.rs b/rust-srec/crates/srec-api/src/api/queries/sessions.rs
+index 3f74375bce8f764294ab1a19803618310697aca9..b4d6b97608f0ab37831fd0dd5d6f536b07ad6a49 100644
+--- a/rust-srec/crates/srec-api/src/api/queries/sessions.rs
++++ b/rust-srec/crates/srec-api/src/api/queries/sessions.rs
+@@ -142,7 +142,11 @@ impl ApiQueries {
+             .fetch_one(&self.pool)
+             .await? as u64;
+ 
+-        let mut data_query = QueryBuilder::new("SELECT s.* ");
++        let mut data_query = QueryBuilder::new(
++            "SELECT s.*, (SELECT json_group_array(host) FROM (
++                 SELECT host FROM session_cdn_hosts WHERE session_id = s.id ORDER BY host
++             )) AS cdn_hosts ",
++        );
+         data_query.push(FROM);
+         push_session_filters(&mut data_query, filters);
+         data_query
+diff --git a/rust-srec/crates/srec-api/src/api/routes/sessions.rs b/rust-srec/crates/srec-api/src/api/routes/sessions.rs
+index 70cada840cbf7ec1d0f2d0a5bb9531a29c521a25..038ed9357ac2fb36a040b5feea3c39f197a0f8b2 100644
+--- a/rust-srec/crates/srec-api/src/api/routes/sessions.rs
++++ b/rust-srec/crates/srec-api/src/api/routes/sessions.rs
+@@ -256,7 +256,7 @@ pub async fn list_sessions(
+         .collect();
+ 
+     let session_responses = sessions
+-        .iter()
++        .into_iter()
+         .map(|session| {
+             let start_time = crate::database::time::ms_to_datetime(session.start_time);
+             let end_time = session.end_time.map(crate::database::time::ms_to_datetime);
+@@ -279,12 +279,14 @@ pub async fn list_sessions(
+                 None => (session.streamer_name.clone().unwrap_or_default(), None),
+             };
+ 
++            let pipeline_notes = pipeline_notes(&session);
+             SessionResponse {
+                 id: session.id.clone(),
+                 streamer_id: session.streamer_id.clone(),
+                 streamer_name,
+                 title,
+                 titles,
++                cdn_hosts: session.cdn_hosts,
+                 // Lifecycle audit log isn't loaded on the list endpoint — N+1
+                 // queries on a paginated response. Frontend lists don't render
+                 // it; the detail endpoint populates it.
+@@ -298,7 +300,7 @@ pub async fn list_sessions(
+                 danmu_count: danmu_counts.get(&session.id).copied(),
+                 thumbnail_url: thumbnail_urls.get(&session.id).cloned(),
+                 streamer_avatar,
+-                pipeline_notes: pipeline_notes(session),
++                pipeline_notes,
+             }
+         })
+         .collect();
+@@ -446,6 +448,7 @@ pub async fn get_session(
+         streamer_name,
+         title,
+         titles,
++        cdn_hosts: session.cdn_hosts,
+         events,
+         start_time,
+         end_time,
+diff --git a/rust-srec/crates/srec-pipeline/src/manager/tests.rs b/rust-srec/crates/srec-pipeline/src/manager/tests.rs
+index bb011aaaf78869dd239b85264bb69d2f6ded8cb2..4dbf96d7e9d0f1f1cedc0a6377b99f5ad43fcfbb 100644
+--- a/rust-srec/crates/srec-pipeline/src/manager/tests.rs
++++ b/rust-srec/crates/srec-pipeline/src/manager/tests.rs
+@@ -395,6 +395,7 @@ impl SessionRepository for TestSessionRepository {
+             start_time: jiff::Timestamp::now().as_millisecond(),
+             end_time: *self.end_time.lock().expect("lock poisoned"),
+             titles: Some("[]".to_string()),
++            cdn_hosts: Vec::new(),
+             total_size_bytes: 0,
+             pipeline_notes: None,
+         })
+@@ -1987,6 +1988,7 @@ fn test_session(id: &str, streamer_id: &str, end_time: Option<i64>) -> LiveSessi
+         start_time: jiff::Timestamp::now().as_millisecond(),
+         end_time,
+         titles: Some("[]".to_string()),
++        cdn_hosts: Vec::new(),
+         total_size_bytes: 1024,
+         pipeline_notes: None,
+     }
+diff --git a/rust-srec/crates/srec-recorder/src/recorder/fsm/attempt.rs b/rust-srec/crates/srec-recorder/src/recorder/fsm/attempt.rs
+index 98ea5762f77e048ec624fe3482385f06930356ad..a8dc91d0d9de87d56f01dd28f5bb74224adc1c75 100644
+--- a/rust-srec/crates/srec-recorder/src/recorder/fsm/attempt.rs
++++ b/rust-srec/crates/srec-recorder/src/recorder/fsm/attempt.rs
+@@ -137,6 +137,7 @@ impl StreamerFsm {
+                 let (effective_payload, binding, recovered_media_extracted_at) =
+                     if let Some(media) = recovered {
+                         let recovered_payload = LiveProbePayload {
++                            cdn_hosts: Vec::new(),
+                             title: open.title.clone(),
+                             category: None,
+                             avatar: None,
+diff --git a/rust-srec/crates/srec-recorder/src/recorder/fsm/probe.rs b/rust-srec/crates/srec-recorder/src/recorder/fsm/probe.rs
+index f531845643f8134efd828a2eb1bc00cd546ce085..e68dccb5ad8c19eb98e317dc50302efecce86dac 100644
+--- a/rust-srec/crates/srec-recorder/src/recorder/fsm/probe.rs
++++ b/rust-srec/crates/srec-recorder/src/recorder/fsm/probe.rs
+@@ -255,6 +255,7 @@ impl StreamerFsm {
+         effects: &mut Vec<FsmEffect>,
+     ) {
+         let op = DbCommitOp::StartOrResumeSession {
++            cdn_hosts: payload.cdn_hosts.clone(),
+             streamer_id: self.streamer_id.clone(),
+             streamer_name: self.config.streamer_name.clone(),
+             title: payload.title.clone(),
+diff --git a/rust-srec/crates/srec-recorder/src/recorder/fsm/tests.rs b/rust-srec/crates/srec-recorder/src/recorder/fsm/tests.rs
+index 4a198e6c96d5ae4aa8801c549bc4828a25f59aba..36f8753f19618d82b92327d9e1af711345af1fa8 100644
+--- a/rust-srec/crates/srec-recorder/src/recorder/fsm/tests.rs
++++ b/rust-srec/crates/srec-recorder/src/recorder/fsm/tests.rs
+@@ -126,6 +126,7 @@ fn sample_snapshot(binding: CredentialBinding) -> Arc<CredentialSnapshot> {
+ 
+ fn live_payload(title: &str) -> Box<LiveProbePayload> {
+     Box::new(LiveProbePayload {
++        cdn_hosts: Vec::new(),
+         title: title.into(),
+         category: Some("Gaming".into()),
+         avatar: None,
+diff --git a/rust-srec/crates/srec-recorder/src/recorder/ports.rs b/rust-srec/crates/srec-recorder/src/recorder/ports.rs
+index d77fffd42c4ca3aae9a395a15557e9722a0bfb16..576bccd6c6c622b1179e7422268ac7a11823cca7 100644
+--- a/rust-srec/crates/srec-recorder/src/recorder/ports.rs
++++ b/rust-srec/crates/srec-recorder/src/recorder/ports.rs
+@@ -243,6 +243,7 @@ pub struct ProbeRequest {
+ /// `Debug` redacts headers, extras, credentials, and signed stream URLs.
+ #[derive(Clone)]
+ pub struct LiveProbePayload {
++    pub cdn_hosts: Vec<String>,
+     pub title: String,
+     pub category: Option<String>,
+     pub avatar: Option<String>,
+@@ -329,6 +330,7 @@ pub enum DbCommitOp {
+     /// Atomically start a new session or reuse an open one, mark the streamer
+     /// `LIVE`, commit any initial credential binding, and enqueue `StreamOnline`.
+     StartOrResumeSession {
++        cdn_hosts: Vec<String>,
+         streamer_id: String,
+         streamer_name: String,
+         title: String,
+diff --git a/rust-srec/crates/srec-recorder/src/recorder/prober.rs b/rust-srec/crates/srec-recorder/src/recorder/prober.rs
+index cf201ab3cb06f429f402b61c19758eccbcbbf18f..e1c5c4790b81854e1b46ffd2883eca79a1e5d098 100644
+--- a/rust-srec/crates/srec-recorder/src/recorder/prober.rs
++++ b/rust-srec/crates/srec-recorder/src/recorder/prober.rs
+@@ -1,4 +1,4 @@
+-//! Stateless platform extraction runner and stateful recorder prober.
++//! Platform extraction runner and recorder prober.
+ //!
+ //! [`PlatformExtractorRunner`] owns the shared HTTP client cache and proxy/tunnel
+ //! extractor factory setup so both [`RecorderProber`] and `/api/parse` reuse the
+@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
+ 
+ use dashmap::DashMap;
+ use jiff::{SignedDuration, Timestamp};
++use parking_lot::Mutex;
+ use platforms_parser::extractor::factory::{
+     ExtractorFactory, ExtractorSelection, batch_probe_for_url, platform_name_for_url,
+ };
+@@ -58,7 +59,7 @@ const BATCH_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+ /// Maximum time a status probe waits to persist newly observed platform metadata.
+ const PLATFORM_METADATA_SAVE_TIMEOUT: Duration = Duration::from_secs(2);
+ 
+-/// Stateless shared extractor runner owning the HTTP client pool and proxy/tunnel
++/// Shared extractor runner owning the HTTP client pool and proxy/tunnel
+ /// factory setup for both background probing and `/api/parse` playback requests.
+ pub struct PlatformExtractorRunner {
+     detector: StreamDetector,
+@@ -177,6 +178,7 @@ impl CredentialCheckKey {
+ #[derive(Clone)]
+ struct CheckedProbe {
+     status: LiveStatus,
++    cdn_hosts: Vec<String>,
+     source: CheckSource,
+     live_hint: Option<watch::Receiver<bool>>,
+     unrecordable: Option<UnrecordableInfo>,
+@@ -231,6 +233,7 @@ struct StatusCheck<'a> {
+     config: &'a crate::config::MergedConfig,
+     filters: &'a [Filter],
+     deadline: OperationDeadline,
++    cdn_hosts: &'a Mutex<Vec<String>>,
+ }
+ 
+ /// Dependencies required to build a [`RecorderProber`].
+@@ -304,7 +307,7 @@ impl RecorderProber {
+         self.unrecordable_rooms.clear(streamer_id);
+     }
+ 
+-    /// Access the underlying stateless [`PlatformExtractorRunner`].
++    /// Access the underlying [`PlatformExtractorRunner`].
+     pub fn extractor_runner(&self) -> &Arc<PlatformExtractorRunner> {
+         &self.extractor_runner
+     }
+@@ -436,7 +439,11 @@ impl RecorderProber {
+                 } else {
+                     None
+                 };
+-                let status = live_status_to_probe_status(checked.status, live_hint.is_some());
++                let status = live_status_to_probe_status(
++                    checked.status,
++                    checked.cdn_hosts,
++                    live_hint.is_some(),
++                );
+                 Ok((Ok(status), live_hint))
+             }
+             Err(error) => {
+@@ -510,27 +517,48 @@ impl RecorderProber {
+                         self.unrecordable_rooms.clear(&streamer.id);
+                         return Ok(CheckedProbe {
+                             status: LiveStatus::Offline,
++                            cdn_hosts: Vec::new(),
+                             source: CheckSource::Batch,
+                             live_hint: batch.live_hint,
+                             unrecordable: None,
+                         });
+                     }
+                     let filters = self.filter_store.get(&streamer.id).await?;
++                    let cdn_hosts = Mutex::default();
+                     let check = StatusCheck {
+                         streamer,
+                         config: &config,
+                         filters: &filters,
+                         deadline,
++                        cdn_hosts: &cdn_hosts,
+                     };
+                     let verified_at_ms = srec_sqlite::time::now_ms();
+                     let started = tokio::time::Instant::now();
+                     let observation = match &config.credential_policy {
+                         Some(policy) => {
+                             self.check_with_credentials(check, policy, binding.as_ref(), purpose)
+-                                .await?
++                                .await
+                         }
+-                        None => self.check_anonymous(check).await?,
++                        None => self.check_anonymous(check).await,
+                     };
++                    let mut cdn_hosts = cdn_hosts.into_inner();
++                    cdn_hosts.sort_unstable();
++                    cdn_hosts.dedup();
++                    // Keep observations for the session open before extraction, even if a later retry fails.
++                    if let Some(session_id) = &key.session_id
++                        && !cdn_hosts.is_empty()
++                        && let Err(error) = self
++                            .store
++                            .merge_session_cdn_hosts(
++                                &streamer.id,
++                                session_id.clone(),
++                                cdn_hosts.clone(),
++                            )
++                            .await
++                    {
++                        warn!(%session_id, %error, "Failed to record observed CDN hosts");
++                    }
++                    let observation = observation?;
+                     self.bigo_notifications.checked(
+                         &streamer.id,
+                         started,
+@@ -564,6 +592,7 @@ impl RecorderProber {
+                     };
+                     Ok(CheckedProbe {
+                         status: observation.status,
++                        cdn_hosts,
+                         source: CheckSource::Individual,
+                         live_hint: batch.live_hint,
+                         unrecordable,
+@@ -731,6 +760,7 @@ impl RecorderProber {
+             config,
+             filters,
+             deadline,
++            cdn_hosts,
+         } = check;
+         let runner = &self.extractor_runner;
+         let platform_metadata = self.fresh_platform_metadata(streamer);
+@@ -762,6 +792,7 @@ impl RecorderProber {
+                                     platform_metadata: platform_metadata.as_ref(),
+                                     proxy: &proxy,
+                                     extractor: config.extractor,
++                                    cdn_hosts,
+                                 },
+                             )
+                             .await?;
+@@ -838,6 +869,7 @@ impl RecorderProber {
+             config,
+             filters,
+             deadline,
++            cdn_hosts,
+         } = check;
+         let platform_id = &streamer.platform_config_id;
+         self.credential_blocks.clear(&streamer.id);
+@@ -858,6 +890,7 @@ impl RecorderProber {
+                     platform_metadata: platform_metadata.as_ref(),
+                     proxy: &config.proxy_route.target,
+                     extractor: config.extractor,
++                    cdn_hosts,
+                 },
+             )
+             .await
+@@ -878,7 +911,11 @@ impl RecorderProber {
+     }
+ }
+ 
+-fn live_status_to_probe_status(status: LiveStatus, batch_live_hint_armed: bool) -> ProbeStatus {
++fn live_status_to_probe_status(
++    status: LiveStatus,
++    cdn_hosts: Vec<String>,
++    batch_live_hint_armed: bool,
++) -> ProbeStatus {
+     if let Some(kind) = status.fatal_kind() {
+         let message = status
+             .fatal_error_description()
+@@ -906,6 +943,7 @@ fn live_status_to_probe_status(status: LiveStatus, batch_live_hint_armed: bool)
+             avatar,
+             cover_url,
+             streams,
++            cdn_hosts,
+             media_headers: media_headers.map(|headers| *headers),
+             media_extras: media_extras.map(|extras| *extras),
+             credential_binding: credential_binding.map(|binding| *binding),
+diff --git a/rust-srec/crates/srec-recorder/src/recorder/store.rs b/rust-srec/crates/srec-recorder/src/recorder/store.rs
+index aff3ae75a73fc9543682d684ac845f349f62badf..f7facf910ab87b3531de72228ce7b12bf8152f1d 100644
+--- a/rust-srec/crates/srec-recorder/src/recorder/store.rs
++++ b/rust-srec/crates/srec-recorder/src/recorder/store.rs
+@@ -512,6 +512,21 @@ impl RecorderStore {
+         result.map_err(map_commit_error)
+     }
+ 
++    pub(crate) async fn merge_session_cdn_hosts(
++        &self,
++        streamer_id: &str,
++        session_id: String,
++        cdn_hosts: Vec<String>,
++    ) -> Result<()> {
++        self.run_serialized_tx(streamer_id, "recorder merge_session_cdn_hosts", move |tx| {
++            Box::pin(async move {
++                SessionTxOps::merge_cdn_hosts(tx, &session_id, &cdn_hosts).await?;
++                Ok(TxCommitPayload::plain(()))
++            })
++        })
++        .await
++    }
++
+     /// Insert a finished video segment and its media output row, once: the
+     /// registry persists a segment again when an actor that panicked may
+     /// already have committed it.
+@@ -704,6 +719,7 @@ mod tests {
+             let t_start = Timestamp::from_millisecond(1_735_050_000_000).unwrap();
+             let arrived = gate.started.notified();
+             let mut gen_g = Box::pin(store.commit(DbCommitOp::StartOrResumeSession {
++                cdn_hosts: Vec::new(),
+                 streamer_id: "s-sealed".into(),
+                 streamer_name: "Sealed Streamer".into(),
+                 title: "Sealed Start".into(),
+diff --git a/rust-srec/crates/srec-recorder/src/recorder/store/ops.rs b/rust-srec/crates/srec-recorder/src/recorder/store/ops.rs
+index 63ce031e82835d2d6f6f3c76c636919cfa9cb486..b42419a43a7390d9eae78ca09a238d7b2466faa2 100644
+--- a/rust-srec/crates/srec-recorder/src/recorder/store/ops.rs
++++ b/rust-srec/crates/srec-recorder/src/recorder/store/ops.rs
+@@ -67,6 +67,7 @@ pub(super) async fn execute_commit_op(
+ ) -> Result<TxCommitPayload<DbCommitOutcome>> {
+     match op {
+         DbCommitOp::StartOrResumeSession {
++            cdn_hosts,
+             streamer_id,
+             streamer_name,
+             title,
+@@ -80,6 +81,7 @@ pub(super) async fn execute_commit_op(
+             start_or_resume_session(
+                 tx,
+                 StartOrResumeParams {
++                    cdn_hosts,
+                     streamer_id,
+                     streamer_name,
+                     title,
+@@ -265,6 +267,7 @@ pub(super) async fn execute_commit_op(
+ }
+ 
+ struct StartOrResumeParams {
++    cdn_hosts: Vec<String>,
+     streamer_id: String,
+     streamer_name: String,
+     title: String,
+@@ -473,6 +476,8 @@ async fn start_or_resume_session(
+         }
+     };
+ 
++    SessionTxOps::merge_cdn_hosts(tx, &session_id, &params.cdn_hosts).await?;
++
+     let mut committed_row =
+         StreamerTxOps::set_live_row(&mut *tx, &params.streamer_id, exact_now).await?;
+     if let Some(ref new_avatar) = params.new_avatar
+diff --git a/rust-srec/crates/srec-recorder/src/streamer/state_store/tests.rs b/rust-srec/crates/srec-recorder/src/streamer/state_store/tests.rs
+index 0cda7858cb47e2d683f9d2839ed119339e821d61..62d7592ca6c7af24bc5d3b27d94af6ef05919c62 100644
+--- a/rust-srec/crates/srec-recorder/src/streamer/state_store/tests.rs
++++ b/rust-srec/crates/srec-recorder/src/streamer/state_store/tests.rs
+@@ -264,6 +264,7 @@ async fn rejected_url_update_preserves_both_indexes_and_success_replaces_only_it
+ 
+ fn start_op() -> crate::recorder::DbCommitOp {
+     crate::recorder::DbCommitOp::StartOrResumeSession {
++        cdn_hosts: Vec::new(),
+         streamer_id: "state-test".into(),
+         streamer_name: "Original".into(),
+         title: "Title".into(),
+diff --git a/rust-srec/crates/srec-sqlite/src/cdn_schema.rs b/rust-srec/crates/srec-sqlite/src/cdn_schema.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..f164962ffe31b936d4923a0b141cb57f50ee73ee
+--- /dev/null
++++ b/rust-srec/crates/srec-sqlite/src/cdn_schema.rs
+@@ -0,0 +1,53 @@
++use crate::{DbPool, begin_immediate};
++
++const CREATE_TABLE: &str = "
++    CREATE TABLE IF NOT EXISTS session_cdn_hosts (
++        session_id TEXT NOT NULL REFERENCES live_sessions(id) ON DELETE CASCADE,
++        host TEXT NOT NULL,
++        PRIMARY KEY (session_id, host)
++    ) WITHOUT ROWID";
++
++pub(crate) async fn ensure_table(pool: &DbPool) -> Result<(), sqlx::Error> {
++    sqlx::query(CREATE_TABLE).execute(pool).await?;
++    Ok(())
++}
++
++pub(crate) async fn adopt_legacy_hosts(pool: &DbPool) -> Result<(), sqlx::Error> {
++    let mut tx = begin_immediate(pool).await?;
++    let has_history: bool = sqlx::query_scalar(
++        "SELECT EXISTS(
++             SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = '_sqlx_migrations'
++         )",
++    )
++    .fetch_one(&mut *tx)
++    .await?;
++
++    if has_history {
++        // The two historical fork versions shipped identical SQL for the CDN column.
++        // Only that checksum can be retired from the shared history.
++        let removed = sqlx::query(
++            "DELETE FROM _sqlx_migrations
++             WHERE version IN (20261121120000, 20261207120001) AND success = 1
++             AND checksum = X'5c289daefe553bd292b94ce22bc11ef9944fba8828b315bf460008d5b2668e1032bd5ed18375d0ff3227b19917d953e8'",
++        )
++        .execute(&mut *tx)
++        .await?
++        .rows_affected();
++        if removed != 0 {
++            sqlx::query(CREATE_TABLE).execute(&mut *tx).await?;
++            sqlx::query(
++                "INSERT INTO session_cdn_hosts (session_id, host)
++                 SELECT s.id, host.value FROM live_sessions s, json_each(s.cdn_hosts) host
++                 WHERE host.type = 'text'
++                 ON CONFLICT(session_id, host) DO NOTHING",
++            )
++            .execute(&mut *tx)
++            .await?;
++            sqlx::query("ALTER TABLE live_sessions DROP COLUMN cdn_hosts")
++                .execute(&mut *tx)
++                .await?;
++        }
++    }
++
++    tx.commit().await
++}
+diff --git a/rust-srec/crates/srec-sqlite/src/models/session.rs b/rust-srec/crates/srec-sqlite/src/models/session.rs
+index 5f867e692d241baa97293ee05fc8fe1b69d040a5..657865cf27b61ae7f4b006c0df89fe3004cb8007 100644
+--- a/rust-srec/crates/srec-sqlite/src/models/session.rs
++++ b/rust-srec/crates/srec-sqlite/src/models/session.rs
+@@ -25,6 +25,9 @@ pub struct LiveSessionDbModel {
+     /// JSON array of timestamped stream titles
+     pub titles: Option<String>,
+     #[serde(default)]
++    #[sqlx(json)]
++    pub cdn_hosts: Vec<String>,
++    #[serde(default)]
+     pub total_size_bytes: i64,
+     /// JSON `SessionPipelineNotes` about what post-processing skipped.
+     #[serde(default)]
+@@ -40,6 +43,7 @@ impl LiveSessionDbModel {
+             start_time: crate::time::now_ms(),
+             end_time: None,
+             titles: Some("[]".to_string()),
++            cdn_hosts: Vec::new(),
+             total_size_bytes: 0,
+             pipeline_notes: None,
+         }
+diff --git a/rust-srec/crates/srec-sqlite/src/repositories/session.rs b/rust-srec/crates/srec-sqlite/src/repositories/session.rs
+index e2c606996d30798c89089aa36c3308299e3cd84c..4c3bc933bbc9b3d66135ded46acc2e5cf9dc3e9b 100644
+--- a/rust-srec/crates/srec-sqlite/src/repositories/session.rs
++++ b/rust-srec/crates/srec-sqlite/src/repositories/session.rs
+@@ -252,7 +252,10 @@ impl SessionRepository for SqlxSessionRepository {
+         streamer_id: &str,
+     ) -> Result<Vec<LiveSessionDbModel>> {
+         Ok(sqlx::query_as(
+-            "SELECT session.* FROM live_sessions session WHERE session.streamer_id = ? AND (
++            "SELECT session.*, (SELECT json_group_array(host) FROM (
++                 SELECT host FROM session_cdn_hosts WHERE session_id = session.id ORDER BY host
++             )) AS cdn_hosts
++             FROM live_sessions session WHERE session.streamer_id = ? AND (
+                 session.end_time IS NULL OR session.session_complete_dispatched = 0
+                 OR EXISTS(SELECT 1 FROM job WHERE session_id = session.id AND status IN ('PENDING','PROCESSING'))
+                 OR EXISTS(SELECT 1 FROM dag_execution WHERE session_id = session.id AND status IN ('PENDING','PROCESSING'))
+@@ -269,7 +272,10 @@ impl SessionRepository for SqlxSessionRepository {
+     }
+ 
+     async fn get_session(&self, id: &str) -> Result<LiveSessionDbModel> {
+-        sqlx::query_as::<_, LiveSessionDbModel>("SELECT * FROM live_sessions WHERE id = ?")
++        sqlx::query_as::<_, LiveSessionDbModel>("SELECT live_sessions.*, (SELECT json_group_array(host) FROM (
++                 SELECT host FROM session_cdn_hosts WHERE session_id = live_sessions.id ORDER BY host
++             )) AS cdn_hosts
++             FROM live_sessions WHERE id = ?")
+             .bind(id)
+             .fetch_optional(&self.pool)
+             .await?
+@@ -283,7 +289,10 @@ impl SessionRepository for SqlxSessionRepository {
+ 
+         super::fetch_in_chunks(
+             &self.pool,
+-            "SELECT * FROM live_sessions WHERE id IN (",
++            "SELECT live_sessions.*, (SELECT json_group_array(host) FROM (
++                 SELECT host FROM session_cdn_hosts WHERE session_id = live_sessions.id ORDER BY host
++             )) AS cdn_hosts
++             FROM live_sessions WHERE id IN (",
+             &super::unique_lookup_ids(ids),
+             ")",
+         )
+@@ -295,7 +304,10 @@ impl SessionRepository for SqlxSessionRepository {
+         streamer_id: &str,
+     ) -> Result<Option<LiveSessionDbModel>> {
+         let session = sqlx::query_as::<_, LiveSessionDbModel>(
+-            "SELECT * FROM live_sessions WHERE streamer_id = ? AND end_time IS NULL ORDER BY start_time DESC LIMIT 1",
++            "SELECT live_sessions.*, (SELECT json_group_array(host) FROM (
++                 SELECT host FROM session_cdn_hosts WHERE session_id = live_sessions.id ORDER BY host
++             )) AS cdn_hosts
++             FROM live_sessions WHERE streamer_id = ? AND end_time IS NULL ORDER BY start_time DESC LIMIT 1",
+         )
+         .bind(streamer_id)
+         .fetch_optional(&self.pool)
+@@ -309,7 +321,10 @@ impl SessionRepository for SqlxSessionRepository {
+         limit: i32,
+     ) -> Result<Vec<LiveSessionDbModel>> {
+         let sessions = sqlx::query_as::<_, LiveSessionDbModel>(
+-            "SELECT * FROM live_sessions WHERE streamer_id = ? ORDER BY start_time DESC LIMIT ?",
++            "SELECT live_sessions.*, (SELECT json_group_array(host) FROM (
++                 SELECT host FROM session_cdn_hosts WHERE session_id = live_sessions.id ORDER BY host
++             )) AS cdn_hosts
++             FROM live_sessions WHERE streamer_id = ? ORDER BY start_time DESC LIMIT ?",
+         )
+         .bind(streamer_id)
+         .bind(limit)
+@@ -320,8 +335,9 @@ impl SessionRepository for SqlxSessionRepository {
+ 
+     async fn create_session(&self, session: &LiveSessionDbModel) -> Result<()> {
+         retry_on_sqlite_busy("create_session", || async {
+-            let mut connection = self.write_pool.acquire().await?;
+-            super::session_tx::writes::insert_session(&mut connection, session).await?;
++            let mut tx = begin_immediate(&self.write_pool).await?;
++            super::session_tx::writes::insert_session(&mut tx, session).await?;
++            tx.commit().await?;
+             Ok(())
+         })
+         .await
+@@ -745,7 +761,10 @@ impl SessionRepository for SqlxSessionRepository {
+         pagination: &Pagination,
+     ) -> Result<Vec<LiveSessionDbModel>> {
+         let sessions = sqlx::query_as::<_, LiveSessionDbModel>(
+-            "SELECT * FROM live_sessions WHERE end_time IS NULL ORDER BY start_time DESC LIMIT ? OFFSET ?",
++            "SELECT live_sessions.*, (SELECT json_group_array(host) FROM (
++                 SELECT host FROM session_cdn_hosts WHERE session_id = live_sessions.id ORDER BY host
++             )) AS cdn_hosts
++             FROM live_sessions WHERE end_time IS NULL ORDER BY start_time DESC LIMIT ? OFFSET ?",
+         )
+         .bind(i64::from(pagination.limit))
+         .bind(i64::from(pagination.offset))
+@@ -769,7 +788,9 @@ impl SessionRepository for SqlxSessionRepository {
+         // streamer the user removed would re-upload and re-notify.
+         let sessions = sqlx::query_as::<_, LiveSessionDbModel>(
+             r#"
+-            SELECT session.*
++            SELECT session.*, (SELECT json_group_array(host) FROM (
++                 SELECT host FROM session_cdn_hosts WHERE session_id = session.id ORDER BY host
++             )) AS cdn_hosts
+             FROM live_sessions AS session
+             WHERE session.end_time IS NOT NULL
+               AND session.streamer_id IS NOT NULL
+diff --git a/rust-srec/crates/srec-sqlite/src/repositories/session_tx.rs b/rust-srec/crates/srec-sqlite/src/repositories/session_tx.rs
+index 7c5df6068de97ae94eed04b5774f08dba8599191..13146417e88251401286c0187637bf49784d29f1 100644
+--- a/rust-srec/crates/srec-sqlite/src/repositories/session_tx.rs
++++ b/rust-srec/crates/srec-sqlite/src/repositories/session_tx.rs
+@@ -65,7 +65,10 @@ impl SessionTxOps {
+         streamer_id: &str,
+     ) -> Result<Option<LiveSessionDbModel>> {
+         let session = sqlx::query_as::<_, LiveSessionDbModel>(
+-            "SELECT * FROM live_sessions WHERE streamer_id = ? ORDER BY start_time DESC LIMIT 1",
++            "SELECT live_sessions.*, (SELECT json_group_array(host) FROM (
++                 SELECT host FROM session_cdn_hosts WHERE session_id = live_sessions.id ORDER BY host
++             )) AS cdn_hosts
++             FROM live_sessions WHERE streamer_id = ? ORDER BY start_time DESC LIMIT 1",
+         )
+         .bind(streamer_id)
+         .fetch_optional(tx)
+@@ -116,6 +119,7 @@ impl SessionTxOps {
+             start_time: start_time.as_millisecond(),
+             end_time: None,
+             titles: Some(titles_json),
++            cdn_hosts: Vec::new(),
+             total_size_bytes: 0,
+             pipeline_notes: None,
+         };
+@@ -124,6 +128,15 @@ impl SessionTxOps {
+         Ok(())
+     }
+ 
++    /// Merge newly observed CDN hostnames into an open session.
++    pub async fn merge_cdn_hosts(
++        tx: &mut SqliteConnection,
++        session_id: &str,
++        cdn_hosts: &[String],
++    ) -> Result<()> {
++        writes::insert_cdn_hosts(tx, session_id, cdn_hosts, true).await
++    }
++
+     /// End a session by setting end_time and calculating total_size_bytes.
+     pub async fn end_session(
+         tx: &mut SqliteConnection,
+diff --git a/rust-srec/crates/srec-sqlite/src/repositories/session_tx/writes.rs b/rust-srec/crates/srec-sqlite/src/repositories/session_tx/writes.rs
+index c7b6eada66484a4ee31612f427e7675c82e038b3..9bc9cd9a37e4ba94f5eba70392aa715564e5d7a7 100644
+--- a/rust-srec/crates/srec-sqlite/src/repositories/session_tx/writes.rs
++++ b/rust-srec/crates/srec-sqlite/src/repositories/session_tx/writes.rs
+@@ -46,8 +46,32 @@ pub async fn insert_session(
+         .bind(session.end_time)
+         .bind(&session.titles)
+         .bind(session.total_size_bytes)
+-        .execute(connection)
++        .execute(&mut *connection)
+         .await?;
++    insert_cdn_hosts(connection, &session.id, &session.cdn_hosts, false).await
++}
++
++pub(super) async fn insert_cdn_hosts(
++    connection: &mut SqliteConnection,
++    session_id: &str,
++    hosts: &[String],
++    active_only: bool,
++) -> Result<()> {
++    if hosts.is_empty() {
++        return Ok(());
++    }
++
++    sqlx::query(
++        "INSERT INTO session_cdn_hosts (session_id, host)
++         SELECT s.id, incoming.value FROM live_sessions s, json_each(?1) incoming
++         WHERE s.id = ?2 AND (NOT ?3 OR s.end_time IS NULL)
++         ON CONFLICT(session_id, host) DO NOTHING",
++    )
++    .bind(sqlx::types::Json(hosts))
++    .bind(session_id)
++    .bind(active_only)
++    .execute(connection)
++    .await?;
+     Ok(())
+ }
+ 
+diff --git a/rust-srec/crates/srec-sqlite/src/repositories/write_contract_tests.rs b/rust-srec/crates/srec-sqlite/src/repositories/write_contract_tests.rs
+index 9d4cff3cccd7c6f5ccc4806c4b67fd9eb524e151..00e7d6c05bd365872c7b513f6d053b2a210fea57 100644
+--- a/rust-srec/crates/srec-sqlite/src/repositories/write_contract_tests.rs
++++ b/rust-srec/crates/srec-sqlite/src/repositories/write_contract_tests.rs
+@@ -79,6 +79,7 @@ async fn session_creation_and_end_modes_preserve_raw_values_defaults_and_idempot
+     let pool = fixture().await;
+     let repo = sessions(&pool);
+     let raw = LiveSessionDbModel {
++        cdn_hosts: Vec::new(),
+         id: "raw".into(),
+         streamer_id: None,
+         streamer_name: None,
+@@ -114,6 +115,7 @@ async fn session_creation_and_end_modes_preserve_raw_values_defaults_and_idempot
+     .unwrap();
+     tx.commit().await.unwrap();
+     let live = LiveSessionDbModel {
++        cdn_hosts: Vec::new(),
+         id: "live".into(),
+         streamer_id: Some("streamer".into()),
+         streamer_name: Some("Snapshot 名称".into()),
+diff --git a/rust-srec/frontend/src/api/schemas/session.ts b/rust-srec/frontend/src/api/schemas/session.ts
+index 0e263bcbc8592b6bacfb2c78ca3dd7f8ec3f7c2f..6a07b9d9fa803ae2a26fbf943022776a145d46b9 100644
+--- a/rust-srec/frontend/src/api/schemas/session.ts
++++ b/rust-srec/frontend/src/api/schemas/session.ts
+@@ -82,6 +82,10 @@ export const SessionSchema = z.object({
+   // with sessions that ended before the migration ran.
+   events: z.array(SessionEventSchema).default([]),
+   title: z.string(),
++  cdn_hosts: z
++    .array(z.string())
++    .nullish()
++    .transform((hosts) => hosts ?? []),
+   start_time: z.string(),
+   end_time: z.string().nullable().optional(),
+   duration_secs: z.number().nullable().optional(),
+diff --git a/rust-srec/frontend/src/components/sessions/session-card.tsx b/rust-srec/frontend/src/components/sessions/session-card.tsx
+index 9b16b98a315275391a466317791f40b5def8cbbd..0de4f622955f8b56b67212d0191559365565d4ed 100644
+--- a/rust-srec/frontend/src/components/sessions/session-card.tsx
++++ b/rust-srec/frontend/src/components/sessions/session-card.tsx
+@@ -1,8 +1,8 @@
+ import { memo, useState, type CSSProperties, type ReactNode } from 'react';
+ import { Link, useRouter } from '@tanstack/react-router';
+-import { useQueryClient } from '@tanstack/react-query';
++import { useQuery, useQueryClient } from '@tanstack/react-query';
+ import { queryKeys } from '@/api/query-keys';
+-import { deleteSession } from '@/server/functions/sessions';
++import { deleteSession, getSession } from '@/server/functions/sessions';
+ import { toast } from 'sonner';
+ import { Check, Eye, MoreHorizontal, Trash2 } from 'lucide-react';
+ import { CardHoverGlow, cardSurfaceVariants } from '@/components/ui/card';
+@@ -13,6 +13,11 @@ import {
+   DropdownMenuSeparator,
+   DropdownMenuTrigger,
+ } from '@/components/ui/dropdown-menu';
++import {
++  Popover,
++  PopoverContent,
++  PopoverTrigger,
++} from '@/components/ui/popover';
+ import { StreamerAvatar } from '@/components/shared/streamer-avatar';
+ import type { Session } from '@/api/schemas/session';
+ import { useLingui } from '@lingui/react';
+@@ -126,6 +131,17 @@ export const SessionCard = memo(
+     const { i18n } = useLingui();
+     const isLive = !session.end_time;
+     const [confirmDelete, setConfirmDelete] = useState(false);
++    const [cdnHostsOpen, setCdnHostsOpen] = useState(false);
++    const { data: latestCdnHosts } = useQuery({
++      queryKey: queryKeys.sessions.detail(session.id),
++      queryFn: () => getSession({ data: session.id }),
++      select: (detail) => detail.cdn_hosts,
++      enabled: cdnHostsOpen && isLive && !selectionMode,
++    });
++    const cdnHosts = isLive
++      ? (latestCdnHosts ?? session.cdn_hosts)
++      : session.cdn_hosts;
++    const cdnLabel = i18n._(msg`CDN hosts`);
+     const { menuButtonRef, openDialog, onCloseAutoFocus } = useMenuDialog();
+ 
+     const toggleSelection = () => {
+@@ -299,6 +315,39 @@ export const SessionCard = memo(
+             </div>
+           </div>
+ 
++          {!selectionMode && (
++            <Popover open={cdnHostsOpen} onOpenChange={setCdnHostsOpen}>
++              <PopoverTrigger asChild>
++                <button
++                  type="button"
++                  aria-label={cdnLabel}
++                  className="absolute top-2 right-12 z-10 h-8 rounded-full bg-black/60 px-2.5 text-xs font-medium text-white transition-colors hover:bg-black/80 focus-visible:ring-2 focus-visible:ring-white focus-visible:outline-hidden"
++                >
++                  CDN
++                </button>
++              </PopoverTrigger>
++              <PopoverContent
++                align="end"
++                aria-label={cdnLabel}
++                className="max-h-64 overflow-y-auto"
++              >
++                {cdnHosts.length ? (
++                  <ul className="space-y-1 text-sm">
++                    {cdnHosts.map((host) => (
++                      <li key={host} className="wrap-anywhere">
++                        {host}
++                      </li>
++                    ))}
++                  </ul>
++                ) : (
++                  <p className="text-sm text-muted-foreground">
++                    <Trans>No CDN hosts recorded.</Trans>
++                  </p>
++                )}
++              </PopoverContent>
++            </Popover>
++          )}
++
+           {selectionMode ? (
+             <span
+               aria-hidden="true"
+diff --git a/rust-srec/src/services/container/actor_registry_tests.rs b/rust-srec/src/services/container/actor_registry_tests.rs
+index ad5701c828a80e146bbfd4684124406697624a00..702da98309142ba74bfe76b8354a68a97178bc8e 100644
+--- a/rust-srec/src/services/container/actor_registry_tests.rs
++++ b/rust-srec/src/services/container/actor_registry_tests.rs
+@@ -178,6 +178,7 @@ impl DownloadEngine for HeldEngine {
+ 
+ fn dummy_live_payload(title: &str) -> Box<LiveProbePayload> {
+     Box::new(LiveProbePayload {
++        cdn_hosts: Vec::new(),
+         title: title.to_owned(),
+         category: None,
+         avatar: None,
+diff --git a/rust-srec/src/services/container/shutdown_tests.rs b/rust-srec/src/services/container/shutdown_tests.rs
+index 87f6c14b6e1c0916f21c3cc353f3b7da074479cf..eb45944a7b0b2f1d165e6fdcb020ac4fcd5e2dd5 100644
+--- a/rust-srec/src/services/container/shutdown_tests.rs
++++ b/rust-srec/src/services/container/shutdown_tests.rs
+@@ -502,6 +502,7 @@ async fn actor_runtime_hard_cap_retains_recorder_store_commit_across_force_shutd
+                 .spawn("actor recorder store commit", async move {
+                     let result = commit_store
+                         .commit(DbCommitOp::StartOrResumeSession {
++                            cdn_hosts: Vec::new(),
+                             streamer_id,
+                             streamer_name,
+                             title: "Hard-cap retained session".into(),
+diff --git a/rust-srec/src/services/container/tests.rs b/rust-srec/src/services/container/tests.rs
+index acb4b0714d951399c9c1ea11d7ffce1b6f4dbc2b..fbf3e34b8adc155703f50d779e31e19748ee09d7 100644
+--- a/rust-srec/src/services/container/tests.rs
++++ b/rust-srec/src/services/container/tests.rs
+@@ -529,6 +529,7 @@ async fn graceful_shutdown_flushes_and_persists_the_final_segment_before_pool_cl
+         .actor_registry
+         .store()
+         .commit(DbCommitOp::StartOrResumeSession {
++            cdn_hosts: Vec::new(),
+             streamer_id: SHUTDOWN_STREAMER_ID.to_string(),
+             streamer_name: "Shutdown tracer".to_string(),
+             title: "Resumed shutdown tracer".to_string(),
+@@ -563,6 +564,7 @@ async fn graceful_shutdown_flushes_and_persists_the_final_segment_before_pool_cl
+             streamer_name: "Shutdown tracer".to_string(),
+             title: "Resumed shutdown tracer".to_string(),
+             payload: Some(LiveProbePayload {
++                cdn_hosts: Vec::new(),
+                 title: "Resumed shutdown tracer".to_string(),
+                 category: None,
+                 avatar: None,
+diff --git a/rust-srec/src/services/maintenance/tests.rs b/rust-srec/src/services/maintenance/tests.rs
+index 5503b2bb15d8d2dcbd2bafa37e7d1a3e50550425..b07ceb2b9e821ce53d1a86845c3830ea42347066 100644
+--- a/rust-srec/src/services/maintenance/tests.rs
++++ b/rust-srec/src/services/maintenance/tests.rs
+@@ -504,6 +504,7 @@ async fn maintenance_prunes_bounded_history_and_preserves_live_data() {
+         database
+             .session_repository
+             .create_session(&LiveSessionDbModel {
++                cdn_hosts: Vec::new(),
+                 id: id.to_string(),
+                 streamer_id: Some("maintenance-streamer".to_string()),
+                 streamer_name: Some("Maintenance Streamer".to_string()),
+@@ -637,6 +638,7 @@ async fn empty_session_cleanup_preserves_materialized_children_and_active_work()
+         database
+             .session_repository
+             .create_session(&LiveSessionDbModel {
++                cdn_hosts: Vec::new(),
+                 id: id.to_string(),
+                 streamer_id: Some("maintenance-streamer".to_string()),
+                 streamer_name: Some("Maintenance Streamer".to_string()),
+diff --git a/rust-srec/src/services/maintenance/tests/output_retention.rs b/rust-srec/src/services/maintenance/tests/output_retention.rs
+index 4f628061aef63aeeed627dd62f957be563cf6a1e..2d1aa0cf196aa27b98b9137e215da3a9891a8715 100644
+--- a/rust-srec/src/services/maintenance/tests/output_retention.rs
++++ b/rust-srec/src/services/maintenance/tests/output_retention.rs
+@@ -76,6 +76,7 @@ async fn output(database: &TestDatabase, id: &str) -> PathBuf {
+             start_time: OLD - 1000,
+             end_time: Some(OLD),
+             titles: None,
++            cdn_hosts: Vec::new(),
+             total_size_bytes: 0,
+             pipeline_notes: None,
+         })
+diff --git a/rust-srec/tests/e2e/lifecycle.rs b/rust-srec/tests/e2e/lifecycle.rs
+index cbba75e1dceae1183fa70e73abdf9b4d56c553eb..3039a8bf98812f2a666b5db40911de82d2201408 100644
+--- a/rust-srec/tests/e2e/lifecycle.rs
++++ b/rust-srec/tests/e2e/lifecycle.rs
+@@ -350,6 +350,55 @@ async fn two_dropped_connections_without_a_recorded_part_end_the_session() {
+     app.shutdown().await;
+ }
+ 
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn session_cdn_hosts_merge_all_candidates_across_reconnects() {
++    let fake = FakePlatform::start().await;
++    let room = fake.room("cdn-hosts");
++    // These candidates are blacklisted so only the loopback stream is ever fetched.
++    room.set_live(
++        room.live("First extraction")
++            .stream(json!({"url": "https://PULL-FLV-Q13.douyincdn.com:8443/live.flv?token=test", "quality": "origin"}))
++            .stream(json!({"url": "http://pull-flv-q13.douyincdn.com./audio.m3u8", "quality": "audio"})),
++    );
++    let app = TestApp::start_with(Seed::live().global("offline_check_delay_ms", 4_000)).await;
++    let token = app.admin_token().await;
++    let id = app
++        .watch(
++            &token,
++            "CDN hosts",
++            &room,
++            json!({"stream_selection_config": {"blacklisted_cdns": ["douyincdn.com"]}}),
++        )
++        .await;
++
++    room.wait_for_media_connection(1).await;
++    let session_id = only_session(&app, &token, &id).await;
++    assert_eq!(
++        app.session(&token, &session_id).await["cdn_hosts"],
++        json!(["127.0.0.1", "pull-flv-q13.douyincdn.com"])
++    );
++
++    room.set_live(
++        room.live("Second extraction")
++            .stream(json!({"url": "https://pull-flv-q14.douyincdn.com/live.flv"})),
++    );
++    room.reset();
++    room.wait_for_media_connection(2).await;
++    let sessions = app.sessions(&token, &id).await;
++    assert_eq!(sessions.len(), 1);
++    assert_eq!(sessions[0]["id"], session_id);
++    assert_eq!(
++        sessions[0]["cdn_hosts"],
++        json!([
++            "127.0.0.1",
++            "pull-flv-q13.douyincdn.com",
++            "pull-flv-q14.douyincdn.com"
++        ])
++    );
++
++    app.shutdown().await;
++}
++
+ /// A part recorded between two dropped connections restarts the count: the
+ /// session resumes after each and the streamer reads LIVE again. The drop
+ /// after the part is the first of a new run, so one more drop without a part
+diff --git a/rust-srec/tests/integration/recorder_store.rs b/rust-srec/tests/integration/recorder_store.rs
+index e3d65b14677f996f359751ea8e9d218d091cc082..b8c3d1125139c161277a5757f73a1ce5bd6fdf87 100644
+--- a/rust-srec/tests/integration/recorder_store.rs
++++ b/rust-srec/tests/integration/recorder_store.rs
+@@ -122,6 +122,7 @@ fn infra_block_op(streamer_id: &str, reason: InfraBlockReason, now: Timestamp) -
+ /// start that opens the session the lifecycle tests reuse, resume and end.
+ fn alice_goes_live(now: Timestamp) -> DbCommitOp {
+     DbCommitOp::StartOrResumeSession {
++        cdn_hosts: Vec::new(),
+         streamer_id: "s1".into(),
+         streamer_name: "Alice".into(),
+         title: "Initial Title".into(),
+@@ -241,6 +242,7 @@ async fn start_on_an_open_session_reuses_it_and_enqueues_stream_online_at_the_re
+         let t_reuse = Timestamp::from_millisecond(1_735_000_200_000).unwrap();
+         let reused = store
+             .commit(DbCommitOp::StartOrResumeSession {
++                cdn_hosts: Vec::new(),
+                 streamer_id: "s1".into(),
+                 streamer_name: "Alice".into(),
+                 title: "Updated Title".into(),
+@@ -295,6 +297,7 @@ async fn hysteresis_resume_records_its_events_and_titles_are_kept_once_in_order(
+         };
+         store
+             .commit(DbCommitOp::StartOrResumeSession {
++                cdn_hosts: Vec::new(),
+                 streamer_id: "s1".into(),
+                 streamer_name: "Alice".into(),
+                 title: "Updated Title".into(),
+@@ -635,6 +638,7 @@ async fn stale_session_ids_cannot_end_a_successor_and_suppressed_ends_skip_strea
+                 session_id: sid, ..
+             } = store
+                 .commit(DbCommitOp::StartOrResumeSession {
++                    cdn_hosts: Vec::new(),
+                     streamer_id: "s1".into(),
+                     streamer_name: "Alice".into(),
+                     title: "Next".into(),
+@@ -742,6 +746,7 @@ async fn start_and_resume_are_suppressed_while_disabled_deleted_out_of_space_or_
+         ] {
+             let res = store
+                 .commit(DbCommitOp::StartOrResumeSession {
++                    cdn_hosts: Vec::new(),
+                     streamer_id: sid.into(),
+                     streamer_name: sid.into(),
+                     title: "Suppressed".into(),
+@@ -816,6 +821,7 @@ async fn start_reuses_the_newest_open_session_and_closes_older_ones_without_stre
+         let t_heal = Timestamp::from_millisecond(1_735_003_020_000).unwrap();
+         let heal_outcome = store
+             .commit(DbCommitOp::StartOrResumeSession {
++                cdn_hosts: Vec::new(),
+                 streamer_id: "s-heal".into(),
+                 streamer_name: "Healed".into(),
+                 title: "Healed Title".into(),
+@@ -875,6 +881,7 @@ async fn rewriting_a_hysteresis_completed_end_changes_only_its_cause_and_only_on
+             ..
+         } = store
+             .commit(DbCommitOp::StartOrResumeSession {
++                cdn_hosts: Vec::new(),
+                 streamer_id: "s1".into(),
+                 streamer_name: "Bob".into(),
+                 title: "Live".into(),
+@@ -1180,6 +1187,7 @@ async fn fatal_error_ends_the_open_session_and_enqueues_fatal_error_without_stre
+             ..
+         } = store
+             .commit(DbCommitOp::StartOrResumeSession {
++                cdn_hosts: Vec::new(),
+                 streamer_id: "s1".into(),
+                 streamer_name: "Bob".into(),
+                 title: "Before Ban".into(),
+@@ -1420,6 +1428,7 @@ async fn start_bound_session() -> BoundSession {
+         ..
+     } = store
+         .commit(DbCommitOp::StartOrResumeSession {
++            cdn_hosts: Vec::new(),
+             streamer_id: "s1".into(),
+             streamer_name: "Carol".into(),
+             title: "Managed".into(),
+@@ -1745,6 +1754,7 @@ async fn dropping_a_commit_before_it_seals_releases_the_lease_and_leaves_no_sess
+         let held_write_conn = pool.acquire().await.unwrap();
+         let t_aborted = Timestamp::from_millisecond(1_735_029_000_000).unwrap();
+         let mut aborted_future = Box::pin(store.commit(DbCommitOp::StartOrResumeSession {
++            cdn_hosts: Vec::new(),
+             streamer_id: "s1".into(),
+             streamer_name: "Dave".into(),
+             title: "Aborted Before Commit".into(),
+@@ -1830,6 +1840,7 @@ async fn commits_wake_the_outbox_and_run_the_listener_with_every_lock_released()
+         let t_start = Timestamp::from_millisecond(1_735_030_000_000).unwrap();
+         let DbCommitOutcome::SessionStarted { session_id, .. } = store
+             .commit(DbCommitOp::StartOrResumeSession {
++                cdn_hosts: Vec::new(),
+                 streamer_id: "s1".into(),
+                 streamer_name: "Dave".into(),
+                 title: "Committed".into(),
+@@ -1911,6 +1922,7 @@ async fn out_of_space_cooldown_allows_recovery_after_expiry_and_offline_preserve
+         let t_during = Timestamp::from_millisecond(1_735_040_010_000).unwrap();
+         let suppressed = store
+             .commit(DbCommitOp::StartOrResumeSession {
++                cdn_hosts: Vec::new(),
+                 streamer_id: "s1".into(),
+                 streamer_name: "OosStreamer".into(),
+                 title: "During Cooldown".into(),
+@@ -1958,6 +1970,7 @@ async fn out_of_space_cooldown_allows_recovery_after_expiry_and_offline_preserve
+         let t_after = Timestamp::from_millisecond(1_735_040_035_000).unwrap();
+         let recovered = store
+             .commit(DbCommitOp::StartOrResumeSession {
++                cdn_hosts: Vec::new(),
+                 streamer_id: "s1".into(),
+                 streamer_name: "OosStreamer".into(),
+                 title: "After Cooldown".into(),

@@ -1,0 +1,508 @@
+msgid ""
+msgstr ""
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"X-Generator: @lingui/cli\n"
+"Language: zh-CN\n"
+
+msgid "Account name"
+msgstr "账号名称"
+
+msgid "Add a Baidu Netdisk account to assign it to groups or streamers."
+msgstr "添加百度网盘账号后，可将其分配给分组或主播。"
+
+msgid "Add a group to assign streamers."
+msgstr "添加分组后即可关联主播。"
+
+msgid "Add group"
+msgstr "添加分组"
+
+msgid "Additional tags"
+msgstr "额外标签"
+
+msgid "Advanced submission options"
+msgstr "高级投稿选项"
+
+msgid "All accounts share the default pcs_config.json and upload settings. With multiple accounts, select a backup account for each group or ungrouped streamer."
+msgstr "所有账号共用默认的 pcs_config.json 和上传设置。登录多个账号后，请为每个分组和未分组主播指定备份账号。"
+
+msgid "Allow another attempt"
+msgstr "允许再次投稿"
+
+msgid "Also used when the source video bitrate is unavailable."
+msgstr "无法获取原视频码率时使用此值。"
+
+msgid "Assign streamers"
+msgstr "关联主播"
+
+msgid "Assigned group"
+msgstr "所属分组"
+
+msgid "Auto (single account)"
+msgstr "自动（仅单账号）"
+
+msgid "Backup account"
+msgstr "备份账号"
+
+msgid "Baidu Netdisk cleanup"
+msgstr "百度网盘循环清理"
+
+msgid "Baidu Netdisk upload path"
+msgstr "百度网盘上传路径"
+
+msgid "Base collection ID (optional)"
+msgstr "基础合集 ID（可选）"
+
+msgid "Bilibili accounts"
+msgstr "B站账号"
+
+msgid "Bilibili submissions"
+msgstr "哔哩哔哩投稿记录"
+
+msgid "Browser Tab Title"
+msgstr "浏览器标签页标题"
+
+msgid "Campaign ID"
+msgstr "活动 ID"
+
+msgid "Category ID"
+msgstr "分区 ID"
+
+msgid "CDN hosts"
+msgstr "CDN 线路"
+
+msgid "Changes here save immediately and only affect group membership."
+msgstr "这里的修改会立即保存，仅更改主播所属的投稿分组。"
+
+msgid "Check login"
+msgstr "检测登录状态"
+
+msgid "Check the job log first. Turning this off deletes the oldest date folders and everything inside them."
+msgstr "请先核对任务日志。关闭后会删除最早的日期目录及其全部内容。"
+
+msgid "Check this exact part in the creator centre first, then enter its BVID. This marks it as uploaded."
+msgstr "请先在创作中心确认这个分 P 已上传，再输入对应的 BV 号。此操作会将该分 P 标记为已上传。"
+
+msgid "Choose a streamer folder below /rust-srec/ without wildcards or relative paths."
+msgstr "请选择 /rust-srec/ 下的主播目录，不能包含通配符或相对路径。"
+
+msgid "Cleanup never removes local files."
+msgstr "清理不会删除本地文件。"
+
+msgid "Clear after checking members"
+msgstr "核对成员后清除"
+
+msgid "Collection ID"
+msgstr "合集 ID"
+
+msgid "Collection ID (0 disables)"
+msgstr "合集 ID（0 表示禁用）"
+
+msgid "Combine parts"
+msgstr "分 P 合并方式"
+
+msgid "Completed parts"
+msgstr "已完成分 P"
+
+msgid "Concurrent chunks"
+msgstr "分片并发数"
+
+msgid "Confirm existing part"
+msgstr "确认已有分 P"
+
+msgid "Confirmed parts in this session"
+msgstr "本场已确认分 P"
+
+msgid "Copy BVID"
+msgstr "复制 BV 号"
+
+msgid "Copyright (1 original, 2 repost)"
+msgstr "版权类型（1 自制，2 转载）"
+
+msgid "Could not save the browser tab title."
+msgstr "无法保存浏览器标签页标题。"
+
+msgid "Cover"
+msgstr "投稿封面"
+
+msgid "Cover image path"
+msgstr "封面图片路径"
+
+msgid "Cover mode"
+msgstr "封面模式"
+
+msgid "Creates yearly collections and monthly sections. November and December share a section, as do September and October. Newer recordings come first."
+msgstr "按年创建合集，按月划分小节。9–10 月合并，11–12 月合并。最新录像排在最前面。"
+
+msgid "Days without recordings do not count."
+msgstr "未录制的日期不计入保留天数。"
+
+msgid "Delete uploaded videos locally"
+msgstr "删除本地已上传视频"
+
+msgid "Details"
+msgstr "详情"
+
+msgid "Disable chat"
+msgstr "关闭弹幕"
+
+msgid "Disable comments"
+msgstr "关闭评论"
+
+msgid "Enter a JSON object."
+msgstr "请输入 JSON 对象。"
+
+msgid "Enter a target video bitrate"
+msgstr "请输入目标视频码率"
+
+msgid "Enter an absolute Baidu Netdisk path without wildcards or relative directories."
+msgstr "请填写百度网盘绝对路径，不能包含通配符或相对目录。"
+
+msgid "Extra fields (JSON)"
+msgstr "额外投稿字段（JSON）"
+
+msgid "Filename suffix"
+msgstr "文件名后缀"
+
+msgid "Fixed target bitrate"
+msgstr "固定目标码率"
+
+msgid "FLV without chat, MP4 with chat"
+msgstr "自动识别（FLV 清屏版，MP4 弹幕版）"
+
+msgid "Font file"
+msgstr "字体文件"
+
+msgid "Forbid reposting (0/1)"
+msgstr "禁止转载（0/1）"
+
+msgid "Generate from video"
+msgstr "从录像生成"
+
+msgid "Group by recording day"
+msgstr "同分组同日合并"
+
+msgid "Group name"
+msgstr "分组名称"
+
+msgid "Group names and members must be unique."
+msgstr "分组名称和成员不能重复。"
+
+msgid "Group settings"
+msgstr "分组设置"
+
+msgid "Groups"
+msgstr "分组"
+
+msgid "In collection"
+msgstr "已加入合集"
+
+msgid "Interactive (0/1)"
+msgstr "互动视频（0/1）"
+
+msgid "Invalid group name"
+msgstr "分组名称无效"
+
+msgid "Keep {keep} dates, remove up to {limit}"
+msgstr "保留 {keep} 天，单次最多删除 {limit} 天"
+
+msgid "Leave blank to keep the name. A matching source path adds _burnin."
+msgstr "留空保留原文件名。若与原视频路径相同，自动添加 _burnin 后缀。"
+
+msgid "Manage"
+msgstr "管理"
+
+msgid "Manage shared groups, publishing accounts and Baidu Netdisk backups."
+msgstr "统一管理主播分组、B站投稿和百度网盘备份。"
+
+msgid "Match file names"
+msgstr "按文件名匹配"
+
+msgid "Match source bitrate"
+msgstr "跟随原视频码率"
+
+msgid "Max attempts"
+msgstr "最大尝试次数"
+
+msgid "Maximum days to delete per run"
+msgstr "单次最大删除天数"
+
+msgid "Members"
+msgstr "分组成员"
+
+msgid "New group"
+msgstr "新分组"
+
+msgid "Next"
+msgstr "下一页"
+
+msgid "No CDN hosts recorded."
+msgstr "暂无 CDN 线路记录。"
+
+msgid "No cover"
+msgstr "不上传封面"
+
+msgid "No matching groups"
+msgstr "没有匹配的分组"
+
+msgid "No matching streamers"
+msgstr "没有匹配的主播"
+
+msgid "No submissions yet"
+msgstr "暂无投稿记录"
+
+msgid "Not set"
+msgstr "未设置"
+
+msgid "One per file"
+msgstr "每个文件独立投稿"
+
+msgid "One per session"
+msgstr "同一场直播合并"
+
+msgid "Only continue if the creator centre has no copy of this part. Retrying the workflow can otherwise duplicate the upload."
+msgstr "请先在创作中心确认没有这个分 P。否则重试工作流可能重复投稿。"
+
+msgid "Only newly confirmed uploads are removed. Check other steps that need these files."
+msgstr "仅删除本次确认上传的视频。请检查其他步骤是否仍需要这些文件。"
+
+msgid "Only YYYY-MM-DD or YYYYMMDD folders inside a recording folder under /rust-srec/ can be removed. An unsafe path skips cleanup with a warning."
+msgstr "仅删除 /rust-srec/ 下录制目录内的有效日期目录（YYYY-MM-DD 或 YYYYMMDD）。路径校验未通过时跳过清理并记录警告。"
+
+msgid "Paid access (0/1)"
+msgstr "充电专属（0/1）"
+
+msgid "Parts and collections"
+msgstr "分 P 和合集"
+
+msgid "Pass input files to the next step"
+msgstr "将输入文件传给下一步"
+
+msgid "Post text"
+msgstr "动态文案"
+
+msgid "Posting account"
+msgstr "投稿账号"
+
+msgid "Preview only"
+msgstr "仅预览"
+
+msgid "Previous"
+msgstr "上一页"
+
+msgid "Private (0/1)"
+msgstr "仅自己可见（0/1）"
+
+msgid "Publish time (Unix seconds)"
+msgstr "定时发布时间（Unix 秒）"
+
+msgid "Publishing and backups"
+msgstr "投稿及备份"
+
+msgid "Quality (encoder default)"
+msgstr "画质模式（按编码器设置）"
+
+msgid "Rate control"
+msgstr "码率控制模式"
+
+msgid "Ready to retry"
+msgstr "可重试"
+
+msgid "Recording days to keep"
+msgstr "保留天数"
+
+msgid "Recording sessions"
+msgstr "录制会话"
+
+msgid "Recording time zone"
+msgstr "录制日期时区"
+
+msgid "Reload Bilibili submissions"
+msgstr "重新加载哔哩哔哩投稿记录"
+
+msgid "Remote recording folder"
+msgstr "网盘录像目录"
+
+msgid "Remove group"
+msgstr "移除分组"
+
+msgid "Remove the oldest recording dates from Baidu Netdisk. Preview before deleting."
+msgstr "按日期清理百度网盘中最早的录像目录。删除前请先预览。"
+
+msgid "Repost source"
+msgstr "转载来源"
+
+msgid "Required for this mode."
+msgstr "此模式下必填。"
+
+msgid "Retry collection only"
+msgstr "仅重试加入合集"
+
+msgid "Retry delay in seconds"
+msgstr "重试间隔（秒）"
+
+msgid "Review comments"
+msgstr "精选评论"
+
+msgid "Same as source"
+msgstr "跟随原视频格式"
+
+msgid "Saved"
+msgstr "已保存"
+
+msgid "Saved in this browser for this site. Leave blank to use the default title."
+msgstr "仅保存在当前浏览器的此站点。留空时使用默认标题。"
+
+msgid "Saving removes this group and its memberships. Streamers and submitted videos will remain."
+msgstr "保存后将移除此分组并解除成员关联。主播和已投稿的视频都会保留。"
+
+msgid "Scan to log in"
+msgstr "扫码登录"
+
+msgid "Search by streamer name or room URL"
+msgstr "搜索主播名或直播间地址"
+
+msgid "Search groups or members"
+msgstr "搜索分组或主播"
+
+msgid "Set in group"
+msgstr "在分组中设置"
+
+msgid "Source up to {limit} kbps"
+msgstr "跟随原视频，最高 {limit} kbps"
+
+msgid "Speed limit in KiB/s (trickle)"
+msgstr "上传限速（KiB/s，需安装 trickle）"
+
+msgid "Streamer by recording day"
+msgstr "同主播同日合并"
+
+msgid "Streamer created. Could not apply the default accounts. Check Publishing and backups."
+msgstr "主播已创建，但默认账号未能应用，请在「投稿及备份」中检查。"
+
+msgid "Streamer settings"
+msgstr "主播投稿设置"
+
+msgid "Submission"
+msgstr "投稿设置"
+
+msgid "Submission API"
+msgstr "投稿接口"
+
+msgid "Submission list"
+msgstr "投稿列表"
+
+msgid "Submit recordings to Bilibili and append parts by recording date."
+msgstr "将录像投稿到哔哩哔哩，并按录制日期追加分 P。"
+
+msgid "Submitted videos and collection updates will appear here."
+msgstr "投稿完成后，可在这里查看视频和合集更新状态。"
+
+msgid "Suppress update notifications"
+msgstr "不推送更新"
+
+msgid "Tags"
+msgstr "标签"
+
+msgid "Target bitrate limit (kbps)"
+msgstr "目标码率上限（kbps）"
+
+msgid "Title suffix"
+msgstr "标题后缀"
+
+msgid "Title template"
+msgstr "标题模板"
+
+msgid "Unconfirmed"
+msgstr "待核实"
+
+msgid "Ungrouped"
+msgstr "未分组"
+
+msgid "Unlist account"
+msgstr "移出账号列表"
+
+msgid "Unmatched names"
+msgstr "尚未匹配的主播名"
+
+msgid "Upload (Bilibili)"
+msgstr "上传 (哔哩哔哩)"
+
+msgid "Upload line"
+msgstr "上传线路"
+
+msgid "Upload settings"
+msgstr "上传设置"
+
+msgid "Use a filename suffix without path separators"
+msgstr "文件名后缀不能包含路径分隔符"
+
+msgid "Use image file"
+msgstr "使用指定图片"
+
+msgid "Uses the CPU concurrency limit."
+msgstr "使用 CPU 并发额度。"
+
+msgid "Uses the I/O concurrency limit."
+msgstr "使用 I/O 并发额度。"
+
+msgid "Uses the upload concurrency limit."
+msgstr "使用上传并发额度。"
+
+msgid "Video encoding threads"
+msgstr "视频编码线程数"
+
+msgid "Video version"
+msgstr "视频版本"
+
+msgid "Watermark"
+msgstr "添加水印"
+
+msgid "With chat"
+msgstr "弹幕版"
+
+msgid "With chat (regex)"
+msgstr "弹幕版（正则表达式）"
+
+msgid "Without chat"
+msgstr "清屏版"
+
+msgid "Without chat (regex)"
+msgstr "清屏版（正则表达式）"
+
+msgid "Group defaults"
+msgstr "分组默认账号"
+
+msgid "Streamer defaults"
+msgstr "主播默认账号"
+
+msgid "Shared default upload path"
+msgstr "共用默认上传路径"
+
+msgid "Scan config directory"
+msgstr "扫描 config 目录"
+
+msgid "Accounts found in config"
+msgstr "待导入账号"
+
+msgid "No accounts awaiting import"
+msgstr "没有待导入的账号"
+
+msgid "Confirm login replacement"
+msgstr "确认更新登录凭证"
+
+msgid "Confirm import"
+msgstr "确认导入"
+
+msgid "No Bilibili accounts"
+msgstr "暂无 B 站账号"
+
+msgid "Import Cookie file"
+msgstr "导入 Cookie 文件"
+
+msgid "Choose a biliup JSON file"
+msgstr "选择 biliup JSON 文件"
+
+msgid "Select a valid biliup login JSON file under 2 MB."
+msgstr "请选择小于 2 MB 且包含完整登录信息的 biliup JSON 文件。"

@@ -19,7 +19,14 @@ permissions:
   packages: write
 
 jobs:
-  verify-and-publish:
+  prepare:
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+      tag: ${{ steps.release.outputs.tag }}
+      version: ${{ steps.release.outputs.version }}
+      image: ${{ steps.release.outputs.image }}
+      frontend: ${{ steps.release.outputs.frontend }}
+      revision: ${{ steps.source.outputs.revision }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -102,17 +109,32 @@ jobs:
           if version != sys.argv[1]:
               sys.exit(f'Cargo version {version} differs from release version {sys.argv[1]}')
           PY
-          patch=../scripts/cdn-fallback/douyin.patch
-          if ! git apply --check "$patch"; then
-            echo "::error::douyin.patch needs review for $TAG. No image was published."
-            exit 1
-          fi
-          git apply "$patch"
-          git diff --check
+          bash ../scripts/cdn-fallback/apply.sh .
           printf 'revision=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
+  verify:
+    needs: prepare
+    if: needs.prepare.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the fork
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Apply patches to the verified upstream revision
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          REVISION: ${{ needs.prepare.outputs.revision }}
+        run: |
+          git clone --depth 1 --branch "$TAG" https://github.com/hua0512/rust-srec.git upstream
+          test "$(git -C upstream rev-parse HEAD)" = "$REVISION"
+          bash scripts/cdn-fallback/apply.sh upstream
+
       - name: Verify CDN fallback, database upgrades, ASS burn-in, and command routing
-        if: steps.check.outputs.run == 'true'
         working-directory: upstream
         env:
           CARGO_PROFILE_TEST_DEBUG: '0'
@@ -170,55 +192,148 @@ jobs:
             a_step_left_without_inputs_still_checks_baidupcs_cleanup_root \
             | tee "$RUNNER_TEMP/baidupcs-cleanup-e2e.log"
           grep -F '1 passed; 0 failed;' "$RUNNER_TEMP/baidupcs-cleanup-e2e.log"
-          cargo clean
+          cargo test --locked -p srec-pipeline --lib accounts_require_confirmation_and_follow_native_profile_changes \
+            | tee "$RUNNER_TEMP/biliup-account-test.log"
+          grep -F '1 passed; 0 failed;' "$RUNNER_TEMP/biliup-account-test.log"
 
-      - name: Build and publish the recorder image
-        if: github.ref == 'refs/heads/main' && steps.check.outputs.run == 'true'
+  backend:
+    needs: prepare
+    if: github.ref == 'refs/heads/main' && needs.prepare.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      digest: ${{ steps.image.outputs.digest }}
+    steps:
+      - name: Check out the fork
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Apply patches to the verified upstream revision
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          REVISION: ${{ needs.prepare.outputs.revision }}
+        run: |
+          git clone --depth 1 --branch "$TAG" https://github.com/hua0512/rust-srec.git upstream
+          test "$(git -C upstream rev-parse HEAD)" = "$REVISION"
+          bash scripts/cdn-fallback/apply.sh upstream
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Resolve untagged image repository
+        id: target
+        env:
+          REF: ${{ needs.prepare.outputs.image }}
+        run: echo "repository=${REF%:*}" >> "$GITHUB_OUTPUT"
+
+      - name: Build and stage the recorder image
         id: image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: upstream
           file: upstream/rust-srec/Dockerfile
           platforms: linux/amd64
-          push: true
-          tags: ${{ steps.release.outputs.image }}
+          outputs: type=image,name=${{ steps.target.outputs.repository }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=cdn-backend
+          cache-to: type=gha,scope=cdn-backend,mode=max,ignore-error=true
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
-            org.opencontainers.image.version=${{ steps.release.outputs.version }}-cdn-fallback
-            io.github.rust-srec.upstream-revision=${{ steps.source.outputs.revision }}
+            org.opencontainers.image.version=${{ needs.prepare.outputs.version }}-cdn-fallback
+            io.github.rust-srec.upstream-revision=${{ needs.prepare.outputs.revision }}
 
-      - name: Build and publish the frontend image
-        if: github.ref == 'refs/heads/main' && steps.check.outputs.run == 'true'
+  frontend:
+    needs: prepare
+    if: github.ref == 'refs/heads/main' && needs.prepare.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      digest: ${{ steps.frontend.outputs.digest }}
+    steps:
+      - name: Check out the fork
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Apply patches to the verified upstream revision
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          REVISION: ${{ needs.prepare.outputs.revision }}
+        run: |
+          git clone --depth 1 --branch "$TAG" https://github.com/hua0512/rust-srec.git upstream
+          test "$(git -C upstream rev-parse HEAD)" = "$REVISION"
+          bash scripts/cdn-fallback/apply.sh upstream
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Resolve untagged image repository
+        id: target
+        env:
+          REF: ${{ needs.prepare.outputs.frontend }}
+        run: echo "repository=${REF%:*}" >> "$GITHUB_OUTPUT"
+
+      - name: Build and stage the frontend image
         id: frontend
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: upstream/rust-srec/frontend
           file: upstream/rust-srec/frontend/Dockerfile
           platforms: linux/amd64
-          push: true
-          tags: ${{ steps.release.outputs.frontend }}
+          outputs: type=image,name=${{ steps.target.outputs.repository }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=cdn-frontend
+          cache-to: type=gha,scope=cdn-frontend,mode=max,ignore-error=true
           build-args: |
-            VITE_UI_BUILD=${{ steps.release.outputs.version }}-cdn-fallback
+            VITE_UI_BUILD=${{ needs.prepare.outputs.version }}-cdn-fallback
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
-            org.opencontainers.image.version=${{ steps.release.outputs.version }}-cdn-fallback
-            io.github.rust-srec.upstream-revision=${{ steps.source.outputs.revision }}
+            org.opencontainers.image.version=${{ needs.prepare.outputs.version }}-cdn-fallback
+            io.github.rust-srec.upstream-revision=${{ needs.prepare.outputs.revision }}
 
-      - name: Publish and verify both latest tags
-        if: github.ref == 'refs/heads/main' && steps.check.outputs.run == 'true'
+  publish:
+    needs: [prepare, verify, backend, frontend]
+    if: github.ref == 'refs/heads/main' && needs.prepare.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Publish and verify version and latest tags
         env:
-          IMAGE: ${{ steps.release.outputs.image }}
-          FRONTEND: ${{ steps.release.outputs.frontend }}
-          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
-          FRONTEND_DIGEST: ${{ steps.frontend.outputs.digest }}
+          IMAGE: ${{ needs.prepare.outputs.image }}
+          FRONTEND: ${{ needs.prepare.outputs.frontend }}
+          IMAGE_DIGEST: ${{ needs.backend.outputs.digest }}
+          FRONTEND_DIGEST: ${{ needs.frontend.outputs.digest }}
         shell: bash
         run: |
           recorder_latest=${IMAGE%:*}:latest
           frontend_latest=${FRONTEND%:*}:latest
-          docker buildx imagetools create --prefer-index=false --tag "$recorder_latest" "${IMAGE%:*}@$IMAGE_DIGEST"
-          docker buildx imagetools create --prefer-index=false --tag "$frontend_latest" "${FRONTEND%:*}@$FRONTEND_DIGEST"
+          docker buildx imagetools create --prefer-index=false --tag "$IMAGE" --tag "$recorder_latest" "${IMAGE%:*}@$IMAGE_DIGEST"
+          docker buildx imagetools create --prefer-index=false --tag "$FRONTEND" --tag "$frontend_latest" "${FRONTEND%:*}@$FRONTEND_DIGEST"
 
           verify_digest() {
             local ref=$1 expected=$2 actual

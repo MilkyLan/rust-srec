@@ -6,6 +6,12 @@ The [GitHub Actions workflow](../../.github/workflows/cdn-fallback.yml) follows 
 
 The scheduled workflow checks once a day and skips publishing when both `latest` tags already match the current versioned images. It also runs on manual dispatch and on pushes to the fork's `main` branch that touch the workflow or files in this directory.
 
+## Local build
+
+Run `bash scripts/cdn-fallback/apply.sh /path/to/clean/upstream` from the maintenance repository. This stages the numbered patches and copies the translation overlay into the frontend build context. In the upstream checkout, run `docker build rust-srec/frontend` or run `pnpm install --frozen-lockfile` and `sh cdn-fallback/build.sh` inside `rust-srec/frontend`. The build generates both language catalogs and the route tree.
+
+For a native Linux backend build, run `sh rust-srec/scripts/cargo-parallel.sh build --locked --release --features tls-native-fallback -p rust-srec --bin rust-srec` in the patched upstream checkout. This uses ThinLTO and detects the available CPUs at build time. Both Docker build stages use the same launcher.
+
 ## Recording behavior
 
 If a live Douyin room has no eligible stream outside the CDN blacklist, the recorder waits 10 seconds and fetches the streams again, up to five times. An eligible stream outside the blacklist ends retries immediately. After the fifth retry, the recorder can use an eligible blacklisted stream from that response. The preferred quality affects the ranking of available streams. Going offline ends the retries. Both the built-in extractor and Streamlink use this selection rule. Other platforms continue to enforce the blacklist strictly.
@@ -71,4 +77,4 @@ The `0.9.1-cdn-fallback` image includes this migration. Development images can i
 
 ## Build and publish
 
-The workflow checks the release tag against the Cargo version and runs focused regression tests before publishing. If a new release changes the patched code and the patch no longer applies, the workflow stops. Update the affected patch against that upstream release and push the change to retry.
+The workflow checks the release tag against the Cargo version and runs focused tests alongside both image builds. The publish job updates tags only after all three jobs pass. If a new release changes the patched code and the patch no longer applies, the workflow stops. Update the affected patch against that upstream release and push the change to retry.

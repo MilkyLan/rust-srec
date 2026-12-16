@@ -1,10 +1,22 @@
 # Rust-Srec 维护版上游适配手册
 
-本手册覆盖 MilkyLan/rust-srec 的累计功能。已验证基线为 [rust-srec-v0.9.1](https://github.com/hua0512/rust-srec/releases/tag/rust-srec-v0.9.1)，提交 `8c644f876529ee0d541d5ec2018c36b3e06469a3`。当前补丁涉及 130 个上游文件。升级后请更新基线、行为差异和验证记录。
-基线补丁 SHA-256 为 `51eff1c3242c609cef7db0f133dc182e790e44a378426eda0df9f7ce57982f8e`。在相同标签上原样重建时可用 `cmp` 逐字节比对。
+本手册覆盖 MilkyLan/rust-srec 的累计功能。已验证基线为 [rust-srec-v0.9.1](https://github.com/hua0512/rust-srec/releases/tag/rust-srec-v0.9.1)，提交 `8c644f876529ee0d541d5ec2018c36b3e06469a3`。当前补丁涉及 127 个上游文件。升级后请更新基线、行为差异和验证记录。
 
+**维护入口为 [apply.sh](apply.sh) 和 [patches](patches/)。** 仓库根目录的源码来自较早的上游版本，直接修改它不会进入镜像。脚本按编号检查九个补丁，再统一应用到上游源码和索引。每个文件只归属一个补丁，跨功能的文件按主要用途归类。构建时需要整套补丁，不能按编号独立开关功能。
 
-**维护入口是 [douyin.patch](douyin.patch)。** 名称沿用早期版本，文件中同时包含前后端、数据库兼容逻辑、翻译、测试和双语更新日志。仓库根目录的源码来自较早的上游版本。直接修改那份源码不会进入此工作流构建的镜像。
+| 补丁 | 主要内容 |
+| --- | --- |
+| 01-douyin-cdn | 抖音提取和 CDN 检测 |
+| 02-session-cdn | 会话、录制和 CDN 历史 |
+| 03-browser-title | 浏览器标题 |
+| 04-ass-burnin | 弹幕压制 |
+| 05-execute-category | 自定义执行和任务池 |
+| 06-baidupcs | 百度网盘上传和清理 |
+| 07-biliup | B 站投稿、账号和共享后端接口 |
+| 08-frontend | 其余前端界面、构建步骤和双语更新日志 |
+| 09-build | 后端镜像及 Cargo 并行构建入口 |
+
+[frontend/build.sh](frontend/build.sh) 在前端镜像内执行 Lingui 提取、合并 [中文增量](frontend/zh-CN.po)、编译和 Vite 构建。路由树由 Vite 插件生成。无需维护两种语言的完整目录和编译产物。新增中文翻译时从提取结果复制对应条目，保留上下文。原文、标识不匹配或译文为空时构建停止。
 
 ## 1. 构建和分支
 
@@ -12,8 +24,18 @@
 - [CDN fallback](../../.github/workflows/cdn-fallback.yml) 读取上游 GitHub Releases，排除草稿和预发布，按版本号选最高的 `rust-srec-vX.Y.Z`。检出对应标签后比对根目录 `Cargo.toml` 的工作区版本，再依次检查补丁、应用补丁、检查空白和运行回归测试。工作流没有锁定本手册的基线。
 - `main` 或 `codex/cdn-fallback` 上对工作流及 `scripts/cdn-fallback/**` 的推送会触发检查，目录内只修改文档也会触发。手动运行可指定分支。只有 `main` 会发布镜像。`codex/cdn-latest` 不在自动触发名单内。
 - 每天 UTC 03:23（北京时间 11:23）巡检。只有定时运行且前后端的版本标签都与各自的 `latest` 摘要一致时才跳过。推送和手动运行会重建同版本镜像。
-- 构建目标为 `linux/amd64`。先发布 `ghcr.io/milkylan/rust-srec`，再发布 `ghcr.io/milkylan/rust-srec-frontend`。版本标签为 `X.Y.Z-cdn-fallback`。两个构建成功后更新并核对两组 `latest` 和版本标签的摘要。前端构建参数 `VITE_UI_BUILD` 使用相同版本标识。
+- 构建目标为 `linux/amd64`。确认上游提交后，回归测试、后端镜像和前端镜像由独立任务并行执行。构建任务使用各自的 BuildKit 缓存，按摘要暂存镜像。版本标签为 `X.Y.Z-cdn-fallback`。测试和两个构建均成功后更新并核对两组 `latest` 和版本标签的摘要。前端构建参数 `VITE_UI_BUILD` 使用相同版本标识。
 - [deploy-docs.yml](../../.github/workflows/deploy-docs.yml) 跳过 fork 的自动 Pages 部署，保留手动入口。[.gitattributes](.gitattributes) 允许补丁上下文空行保留前导空格，应用后的源码仍须通过 `git diff --check`。维护仓库根目录的早期双语更新日志仅作历史记录，镜像对应的更新日志随补丁维护。
+
+### 本地并行构建
+
+在已应用补丁的上游根目录执行以下命令。脚本按当前 CPU 亲和性和容器 CPU 配额计算 Cargo 的并行任务数及 Release 代码生成单元数，启用 ThinLTO。Docker 依赖层和应用层使用同一脚本。直接执行原生 `cargo build` 仍会采用上游配置。
+
+```bash
+sh rust-srec/scripts/cargo-parallel.sh build --locked --release --features tls-native-fallback -p rust-srec --bin rust-srec
+```
+
+同时构建两个镜像时可以并行启动两个独立的 Docker 构建，并分别核对退出状态。Actions 三个任务各自检出同一标签，校验提交并应用同一套补丁。测试失败或任一构建失败时不会更新版本标签和 latest。发布多个标签时若网络中断，仍需核对四个摘要。
 
 ## 2. 累计修改和升级检查点
 
@@ -78,14 +100,16 @@
 
 - 在 `src/lib/menu-list.ts` 将投稿及备份、操作预设和处理任务提升为一级菜单。网址仍在 `/pipeline/` 下，升级时同步核对 `src/components/layout/site-header.tsx` 的面包屑和侧边栏高亮。分组列表和主播列表由 `src/components/pipeline/presets/processors/biliup-tables.tsx` 渲染，复用同一份表单数据。点击分组成员单元格即可关联直播间，操作列可编辑组内投稿设置。主播列表通过项目的 Select 组件直接选择所属分组和投稿账号。未入组时用操作列设置合集、分区、标题、标签、水印和免打扰，和分组共用设置面板。入组后个人设置暂停生效且无法单独修改，退组后恢复，底部统一保存。回归测试包括 `menu-list.test.ts` 和 `biliup-groups.test.tsx`。
 
-- 在上传分类中编辑 **上传 (哔哩哔哩)** 或复制预设。在投稿及备份的 B站账号页扫码、重新扫描账号或检查登录。后端 Dockerfile 将 biliup-cli 1.3.8 安装到 `/usr/local/bin/biliup`，升级时核对各架构 SHA-256 和 upload、append 的参数。非容器环境需将 biliup 加入 PATH。自动封面还需支持 drawtext 和 librsvg 的 FFmpeg、ffprobe 和中文字体，启用上传限速需要 trickle。容器中填写容器内路径。
-- `BILIUP_CONFIG_DIR=/app/config/biliup` 用于导入旧版登录 JSON。首次使用投稿账号和打开或刷新账号列表时扫描。保留原文件，导入后可另行备份移走。按 DedeUserID 匹配已有平台账号，文件不会覆盖同 UID 的平台凭据。扫码重新登录会按 UID 更新凭据，保留标签、启用状态、代理和录制关联。分组和主播继续绑定 UID。
+- 在上传分类中编辑 **上传 (哔哩哔哩)** 或复制预设。在投稿及备份的 B站账号页通过弹窗扫码登录、直接导入本地 Cookie 文件或扫描 config 目录。表格行内可检查登录。后端 Dockerfile 将 biliup-cli 1.3.8 安装到 `/usr/local/bin/biliup`，升级时核对各架构 SHA-256 和 upload、append 的参数。非容器环境需将 biliup 加入 PATH。自动封面还需支持 drawtext 和 librsvg 的 FFmpeg、ffprobe 和中文字体，启用上传限速需要 trickle。容器中填写容器内路径。
+- 本地文件入口接受小于 2 MB 的 biliup JSON，需要完整的 Cookie、访问令牌及刷新令牌。确认后通过已登录的会话提交，服务端校验 UID 和昵称后写入平台账号。关闭弹窗清除选择。请通过 HTTPS 或可信的本地连接传输登录凭证。
+- `BILIUP_CONFIG_DIR=/app/config` 指定扫描目录。点击扫描后，只检查根目录中小于 2 MB 的普通 JSON 文件，跳过子目录、符号链接和无效凭证。打开列表或执行任务不会自动导入文件。扫描结果显示文件名与 UID，已有账号标注为更新登录凭证。
+- 点击确认后，后端重新核对文件内容指纹和 UID，调用 B 站获取实际昵称并校验登录状态。校验通过才写入平台账号。确认更新同一 UID 会替换共享的登录凭证和账号名称，保留启用状态、代理及录制关联。扫码重新登录保留已有平台标签。导入后原文件不动，可自行移走。老版本放在 `config/biliup` 的文件要移到 `config` 根目录才会被扫描，已入库账号无需迁移。
 - `srec-pipeline/src/biliup/accounts.rs` 通过录制服务共用的 CredentialProfileRepository 读写 `credential_profiles`。只列出启用且有完整 Cookie 和双令牌的 B 站账号，同一 UID 只显示最近更新的可用记录。旧表 `bili_accounts` 的空路径表示已导入，空路径加空名称表示仅隐藏投稿入口，扫码可恢复。移除不影响录制。每次执行 biliup 前生成 BiliTV 临时 JSON，退出后按原生版本检查回写刷新结果，再清理文件。升级需核对 CLI 的 LoginInfo、TokenInfo、刷新文件行为和平台账号更新通知。
 - 更新上游时检查 `srec-sqlite/src/models/job_preset.rs` 的 `VALID_PROCESSORS` 同时包含 `baidupcs_cleanup` 和 `biliup`。内置预设由 SQL 写入，只有走创建和更新 API 才会触发此项校验。运行 `cargo test --locked -p rust-srec --test e2e -- job_presets_resolve_by_exact_name_and_validate_their_writes` 覆盖这两种预设的新增及更新。
 - **投稿及备份** 共用主播与分组。百度网盘页从默认配置读取账号名、UID 和当前账号标记。新增登录合并到共享配置，保留全局上传参数。旧表 `baidu_backup_accounts` 只用于把已记住的登录记录从目录键迁移到 `baidupcs:uid:<UID>`。旧独立目录不会自动合并或删除，未出现在默认配置中的账号需重新登录。
 - `srec-pipeline/src/biliup/backup.rs` 以录制会话和主播 ID 解析 `backup_account`。组内使用组设置，未入组使用个人设置。未指定时仅允许自动使用唯一账号。升级时核对处理器注册、队列互斥、重试与自动登录、清理预览及实际清理路径。
 - 投稿列表以 BV 号分页并聚合录制会话、主播与已完成分 P 数。未获 BV 号的稿件按内部稿件标识分别展示。会话详情保留合集和投稿记录操作。
-- 主播与分组的默认行共用没有成员的专用分组 `@rust-srec/default-accounts/v1`。前端 `biliup-defaults.ts` 将继承的 UID 记录在该行的 `tag` 中，并在同一保存请求内写入实际账号。保留手动选择及离组前的个人配置。网页新建主播后会单独应用默认账号。直接调用后端创建主播需另外保存账号。升级时验证同值显式选择、切换默认、移出分组和并发保存。
+- 主播和分组可分别设置默认投稿账号和默认备份账号，默认备份路径仍共用。已入组主播使用分组设置。旧数据的两套默认账号初始相同，分开设置后在继承记录的 `defaults:groups` 键中保存分组默认值，允许单独清空。两套设置存入没有成员的专用分组 `@rust-srec/default-accounts/v1`。前端 `biliup-defaults.ts` 将继承的 UID 记录在该行的 `tag` 中，并在同一保存请求内写入实际账号。保留手动选择及离组前的个人配置。网页新建主播后会单独应用默认账号。直接调用后端创建主播需另外保存账号。升级时验证同值显式选择、切换默认、移出分组和并发保存。
 - 在 **投稿及备份** 下分别管理账号、主播分组和投稿记录。分组页按名称或直播间地址搜索并多选成员，核对后保存。主播编辑页的分组选择会单独立即保存。将登录 JSON 放入账号目录后重新扫描即可导入。
 - 所有投稿步骤按录制主播 ID 在 `srec-pipeline/src/biliup/groups.rs` 查找全局分组。组内可覆盖账号、标题模板、分区、标签、合集、水印和免推送。同一主播只能属于一个组。已入组时只能在分组中设置账号，未入组时可以在主播列表指定已保存的账号。退组后恢复已保存的个人设置。未设置或缺失账号时停止投稿，不从上传步骤继承账号或文件路径。按组按日的稿件标识包含账号 UID、固定组 ID、录制日期和版本，未分组时使用主播 ID。改名不会创建新稿。换账号、调组或切换合并规则前请检查在途任务和已有投稿，停用同一批文件的旧投稿步骤。历史稿件保留原账号 UID 和组名。
 - `migrations/20261214183000_bili_upload_groups.sql` 创建 `bili_upload_groups` 和 `bili_upload_group_members`，关联 `job_presets.id` 与 `streamers.id`。旧投稿预设中按名称保存的成员在升级时迁移。重复或缺失的名字保留在未匹配列表，避免误选账号。后续迁移 `20261215100000_global_bili_groups.sql` 保留组 ID，解除预设外键，增加 `bili_streamer_accounts` 保存个人账号。迁移 `20261215110000_bili_streamer_settings.sql` 将个人账号 UID 转入 `bili_streamer_settings`，可按主播保存额外投稿设置，不导入旧文件路径。跨预设同名组追加组 ID，重复归属的主播需手动确认后再投稿。删除预设不影响分组，物理删除主播会解除成员关联并清除其个人设置。升级前备份整个 SQLite 数据库。迁移已应用后不要修改原文件，后续调整使用新迁移，并核对上游的迁移版本和外键。
@@ -100,47 +124,35 @@
 
 ## 3. 适配新版上游
 
-### 先建立独立的对照目录
-
-在维护仓库根目录用 Bash 执行。`tag` 改为待适配的正式版，保持同一个终端执行后续命令。第一次可用旧基线复现。临时目录中的源码仅供适配，最终在维护仓库提交补丁。
+在维护仓库根目录用 Bash 执行。将标签改为待适配版本，核对提交和工作区版本。
 
 ```bash
 repo=$(git rev-parse --show-toplevel)
-patch="$repo/scripts/cdn-fallback/douyin.patch"
-tag=rust-srec-v0.9.1
+tools="$repo/scripts/cdn-fallback"
 tmp=$(mktemp -d)
+tag=rust-srec-v0.9.1
 git clone --depth 1 --branch "$tag" https://github.com/hua0512/rust-srec.git "$tmp/src"
-cd "$tmp/src"
-git rev-parse HEAD
-git apply --stat "$patch"
-git apply --check "$patch" && git apply --index "$patch"
+bash "$tools/apply.sh" "$tmp/src"
+git -C "$tmp/src" diff --cached --stat
 ```
 
-1. 先核对标签、提交和 `Cargo.toml` 版本。补丁检查成功后，索引中是完整维护版，`git diff --cached --stat` 显示相对上游的差异，`git diff` 显示随后进行的适配。
-2. 若检查失败，在刚检出的干净临时目录用 `git apply --reject "$patch"` 应用可匹配部分。此命令可能只应用部分文件并返回非零。用 `git status --short` 和 `find . -name '*.rej'` 检查缺失文件、拒绝块及已被上游实现的功能。先对照旧标签应用原补丁后的源码，再逐项迁移。处理完后只移除已核对的拒绝文件。不要在已经部分应用的目录重复套补丁。
-3. 优先排查上游模块移动、结构体构造、数据库迁移顺序、任务类型注册和前端配置序列化。使用 `git diff --name-status <旧标签> <新标签>` 比对两版时，需要在拥有两个标签的仓库运行。若上游已等效实现，删除相应的重复改动并保留行为测试。
-4. 前端文案变动时，在 `rust-srec/frontend` 按 `.nvmrc` 和 `package.json` 准备 Node 与 pnpm，执行 `corepack pnpm install --frozen-lockfile`、`corepack pnpm extract`，补齐 `zh-CN/messages.po`，再执行 `corepack pnpm compile`。核对两种语言的 `messages.po`、`messages.ts` 及 `rust-srec/docs/{en,zh}/release-notes/unreleased.md`。生成文件冲突时从新版本源文案重新生成。
+若预检失败，在新的干净临时检出中逐个使用 `git apply --reject`，检查所有拒绝块并解决冲突。核对新上游是否已覆盖相应功能。手工应用时还需复制 `$tools/frontend` 到源码的 `rust-srec/frontend/cdn-fallback`。
 
-### 重新生成完整补丁
-
-在临时源码根目录执行。先查看所有变更，再用 `git add -- <具体路径>` 逐项暂存手工适配的文件，包括新增和删除的文件。没有冲突且未作其他修改时，先前的 `git apply --index` 已暂存全部内容。
+在源码中编辑并逐个暂存业务文件。不要暂存构建输入目录、翻译产物和路由树。维护版中文增量直接编辑维护仓库的文件。新文件用可重复的 `--add NN=路径` 指定归属，路径相对上游根目录。生成器只读取已暂存的修改，遇到未分配的文件会报错。
 
 ```bash
-cd "$tmp/src"
-git status --short
-git diff --cached --stat
-git diff --cached --check
-git diff --exit-code
-git ls-files --others --exclude-standard
-git diff --cached --binary --full-index HEAD > "$tmp/next.patch"
-git clone --quiet --local "$tmp/src" "$tmp/verify"
-git -C "$tmp/verify" apply --check "$tmp/next.patch" &&
-git -C "$tmp/verify" apply --index "$tmp/next.patch" &&
-git -C "$tmp/verify" diff --cached --check &&
+git -C "$tmp/src" diff --cached --check
+python3 "$tools/refresh.py" "$tmp/src" "$tmp/next"
+mkdir "$tmp/bundle"
+cp -R "$tools/apply.sh" "$tools/frontend" "$tmp/bundle/"
+cp -R "$tmp/next" "$tmp/bundle/patches"
+git clone "$tmp/src" "$tmp/verify"
+bash "$tmp/bundle/apply.sh" "$tmp/verify"
 test "$(git -C "$tmp/src" write-tree)" = "$(git -C "$tmp/verify" write-tree)"
+cd "$tmp/verify/rust-srec/frontend"
+pnpm install --frozen-lockfile
+sh cdn-fallback/build.sh
 ```
-
-确认没有遗漏的未暂存或未跟踪源码，且最后一组命令全部成功。临时仓库的 `HEAD` 必须仍然是上游原始标签提交。若已在临时仓库创建过提交，需重新从原始标签建立对照，避免丢掉先前的功能。新版本出现额外上游文件时，以行为检查为准，不要求文件总数不变。
 
 ### 验证和交付
 
@@ -159,14 +171,14 @@ corepack pnpm install --frozen-lockfile
 corepack pnpm fmt:check
 corepack pnpm lint
 corepack pnpm typecheck
-corepack pnpm test --maxWorkers=1 browser-title.test.tsx preset-editors.test.tsx job-progress.test.ts pipeline-outcome.test.ts file-flow.test.ts
+corepack pnpm test --maxWorkers=1 biliup-groups.test.tsx browser-title.test.tsx preset-editors.test.tsx job-progress.test.ts pipeline-outcome.test.ts file-flow.test.ts
 ```
 
 验收通过后再替换维护仓库中的补丁。只更新本次相关文件。
 
 ```bash
 cd "$repo"
-cp "$tmp/next.patch" "$patch"
+cp "$tmp/next/"*.patch "$tools/patches/"
 git diff --stat
 git diff --check
 git status --short --branch

@@ -1,0 +1,108 @@
+diff --git a/rust-srec/Dockerfile b/rust-srec/Dockerfile
+index 4b669a35db56bb474ccc8db46b4632c5f002c442..1a4b608ab6408bf1daa407b15e5b7498a7d78591 100644
+--- a/rust-srec/Dockerfile
++++ b/rust-srec/Dockerfile
+@@ -60,13 +60,14 @@ RUN --mount=type=cache,id=apt-cache-cacher-trixie-${TARGETARCH},target=/var/cach
+         libssl-dev
+ 
+ COPY --link --from=planner /app/recipe.json recipe.json
++COPY --link --chmod=755 rust-srec/scripts/cargo-parallel.sh /usr/local/bin/cargo-parallel
+ 
+ ARG CARGO_PROFILE
+ 
+ # Build only dependencies - this layer is cached if recipe.json unchanged.
+ # The recipe has a reduced workspace and lockfile; keep any lockfile updates
+ # confined to this dependency cache rather than the final application build.
+-RUN cargo chef cook --profile "${CARGO_PROFILE}" --recipe-path recipe.json \
++RUN cargo-parallel chef cook --profile "${CARGO_PROFILE}" --recipe-path recipe.json \
+     --package rust-srec --bin rust-srec --features tls-native-fallback
+ 
+ # =============================================================================
+@@ -106,7 +107,7 @@ ARG CARGO_PROFILE
+ # Remove `target/` after staging `/out` so `mode=max` registry caches only upload
+ # the final binaries for this stage while `cacher`'s dependency `target/` stays
+ # intact in the parent layer.
+-RUN cargo build --locked --profile "${CARGO_PROFILE}" --features tls-native-fallback -p rust-srec --bin rust-srec --bin rust-srec-vapid \
++RUN cargo-parallel build --locked --profile "${CARGO_PROFILE}" --features tls-native-fallback -p rust-srec --bin rust-srec --bin rust-srec-vapid \
+     && mkdir -p /out \
+     && cp "target/${CARGO_PROFILE}/rust-srec" "target/${CARGO_PROFILE}/rust-srec-vapid" /out/ \
+     && rm -rf target
+@@ -141,6 +142,22 @@ RUN --mount=type=cache,id=apt-cache-tools-trixie-${TARGETARCH},target=/var/cache
+         unzip \
+         xz-utils
+ 
++FROM tools-base AS fetch-biliup
++ARG TARGETARCH
++RUN set -eux; \
++    case "$TARGETARCH" in \
++        amd64) arch=x86_64; checksum=1dd2d1c6128923e11210328f3cc0d07d2360cc02d506358b06b8a8605f6a33e5 ;; \
++        arm64) arch=aarch64; checksum=b7750b66eaf801899a3b89a693efe62f09f492a72fafe265ff0fe3f4b6fe681d ;; \
++        arm) arch=arm; checksum=506b91654a3204463e767ccddbc62992141154b71523f600bcda17671584c054 ;; \
++        *) exit 1 ;; \
++    esac; \
++    archive="biliupR-v1.3.8-${arch}-linux"; \
++    curl -fsSL --retry 3 "https://github.com/biliup/biliup/releases/download/v1.3.8/${archive}.tar.xz" -o /tmp/bili.tar.xz; \
++    echo "$checksum  /tmp/bili.tar.xz" | sha256sum -c -; \
++    mkdir -p /out; \
++    tar -xJf /tmp/bili.tar.xz --strip-components=1 -C /out "$archive/biliup" "$archive/THIRD-PARTY-NOTICES.txt"; \
++    chmod 755 /out/biliup
++
+ FROM tools-base AS fetch-ffmpeg
+ RUN set -eux; \
+     arch="$(uname -m)"; \
+@@ -264,6 +281,8 @@ RUN --mount=type=cache,id=pip-cache-trixie-${TARGETARCH},target=/root/.cache/pip
+ 
+ # Copy independently fetched external tools via `--link` so each layer stays
+ # parent-independent across apt-get and individual tool updates.
++COPY --link --from=fetch-biliup /out/biliup /usr/local/bin/biliup
++COPY --link --from=fetch-biliup /out/THIRD-PARTY-NOTICES.txt /usr/local/share/doc/biliup/THIRD-PARTY-NOTICES.txt
+ COPY --link --from=fetch-ffmpeg /out/ /usr/local/bin/
+ COPY --link --from=fetch-rclone /out/rclone /usr/local/bin/rclone
+ COPY --link --from=fetch-rship /out/rship /usr/local/bin/rship
+@@ -292,6 +311,7 @@ ENV LANG=en_US.UTF-8 \
+     LC_ALL=en_US.UTF-8 \
+     NVIDIA_VISIBLE_DEVICES=all \
+     NVIDIA_DRIVER_CAPABILITIES=compute,video,utility \
++    BILIUP_CONFIG_DIR=/app/config \
+     BAIDUPCS_GO_CONFIG_DIR=/app/config/BaiduPCS-Go \
+     ALIYUNPAN_CONFIG_DIR=/app/config/aliyunpan \
+     RSHIP_CONFIG=/app/config/rship/config.toml \
+diff --git a/rust-srec/scripts/cargo-parallel.sh b/rust-srec/scripts/cargo-parallel.sh
+new file mode 100755
+index 0000000000000000000000000000000000000000..2c3bdc3b7bc464e9fd883e045239ce2ff50661c3
+--- /dev/null
++++ b/rust-srec/scripts/cargo-parallel.sh
+@@ -0,0 +1,33 @@
++#!/bin/sh
++set -eu
++
++# nproc respects affinity. Older coreutils may ignore CPU bandwidth quotas.
++jobs=$(nproc)
++limit_jobs() {
++    case "$1" in max|-1) return ;; esac
++    if [ "$1" -gt 0 ] && [ "$2" -gt 0 ]; then
++        limit=$(( ($1 + $2 - 1) / $2 ))
++        if [ "$limit" -lt "$jobs" ]; then jobs=$limit; fi
++    fi
++}
++root=/sys/fs/cgroup
++if [ -f "$root/cgroup.controllers" ]; then
++    group=$(sed -n 's/^0:://p' /proc/self/cgroup)
++    case "$group" in *..*) group=/ ;; esac
++    dir="$root${group%/}"
++    while :; do
++        if [ -r "$dir/cpu.max" ]; then
++            read -r quota period < "$dir/cpu.max"
++            limit_jobs "$quota" "$period"
++        fi
++        [ "$dir" != "$root" ] || break
++        dir=${dir%/*}
++    done
++elif [ -r "$root/cpu/cpu.cfs_quota_us" ]; then
++    limit_jobs "$(cat "$root/cpu/cpu.cfs_quota_us")" "$(cat "$root/cpu/cpu.cfs_period_us")"
++fi
++export CARGO_BUILD_JOBS="$jobs"
++export CARGO_PROFILE_RELEASE_CODEGEN_UNITS="$jobs"
++export CARGO_PROFILE_RELEASE_LTO=thin
++echo "Cargo jobs=$jobs, release codegen units=$jobs, LTO=thin" >&2
++exec cargo "$@"

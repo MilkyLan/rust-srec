@@ -1,0 +1,4710 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 225aea6c9e8fa1bc9c42521abb929c7cac2c5827..78205c0197431573a562e50cecf0e639b0835277 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -7001,11 +7001,16 @@ dependencies = [
+  "bytes",
+  "dashmap",
+  "futures",
++ "indicatif",
+  "jiff 1.1.0",
++ "nix 0.31.4",
+  "parking_lot",
+  "process-utils",
++ "regex",
++ "reqwest",
+  "serde",
+  "serde_json",
++ "sha2",
+  "sqlx",
+  "srec-core",
+  "srec-processors",
+diff --git a/crates/platforms/src/extractor/platforms/bilibili/qr_login.rs b/crates/platforms/src/extractor/platforms/bilibili/qr_login.rs
+index 8321bacd2bc868d4a1cba6cfd7dd6e698516e0b1..1daa31656f9139af4995205ccc96705b118d8dd4 100644
+--- a/crates/platforms/src/extractor/platforms/bilibili/qr_login.rs
++++ b/crates/platforms/src/extractor/platforms/bilibili/qr_login.rs
+@@ -169,6 +169,24 @@ async fn poll_qr_at(
+     url: &str,
+     auth_code: &str,
+ ) -> Result<QrPollResult, QrLoginError> {
++    let body = poll_response(client, url, auth_code).await?;
++    parse_poll(client, body).await
++}
++
++/// Return the original signed response for upload clients that require
++/// the complete cookie and token records. Never forward it to the browser.
++pub async fn poll_upload_qr(
++    client: &Client,
++    auth_code: &str,
++) -> Result<serde_json::Value, QrLoginError> {
++    poll_response(client, TV_QR_POLL_URL, auth_code).await
++}
++
++async fn poll_response(
++    client: &Client,
++    url: &str,
++    auth_code: &str,
++) -> Result<serde_json::Value, QrLoginError> {
+     let ts = SystemTime::now()
+         .duration_since(UNIX_EPOCH)
+         .map_err(|_| QrLoginError::SystemTime)?
+@@ -197,6 +215,13 @@ async fn poll_qr_at(
+         .await
+         .map_err(|e| QrLoginError::Parse(e.to_string()))?;
+ 
++    Ok(body)
++}
++
++async fn parse_poll(
++    client: &Client,
++    body: serde_json::Value,
++) -> Result<QrPollResult, QrLoginError> {
+     let code = body.get("code").and_then(|c| c.as_i64()).unwrap_or(-1);
+     let message = body
+         .get("message")
+diff --git a/rust-srec/crates/srec-api/src/api/routes.rs b/rust-srec/crates/srec-api/src/api/routes.rs
+index 841b525829ac5e2966331c7f7aeee446e5753c17..3bec10e30bd6efdfe354ead5f785d90d0087aab7 100644
+--- a/rust-srec/crates/srec-api/src/api/routes.rs
++++ b/rust-srec/crates/srec-api/src/api/routes.rs
+@@ -5,6 +5,7 @@
+ pub mod aliyunpan;
+ pub mod auth;
+ pub mod baidupcs;
++pub mod biliup;
+ pub mod clouddrive2;
+ pub mod config;
+ pub mod credential_profiles;
+@@ -139,6 +140,7 @@ pub fn create_router(state: AppState) -> Router {
+         )
+         .nest("/api/notifications", notifications::router())
+         .nest("/api/parse", parse::router())
++        .route("/api/tools/biliup", axum::routing::post(biliup::handle))
+         .nest("/api/tools/baidupcs", baidupcs::router())
+         .nest("/api/tools/aliyunpan", aliyunpan::router())
+         .nest("/api/tools/clouddrive2", clouddrive2::router())
+diff --git a/rust-srec/crates/srec-api/src/api/routes/biliup.rs b/rust-srec/crates/srec-api/src/api/routes/biliup.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..ab97c66468ec781b8044b2e7d12d333dc3cc5e6e
+--- /dev/null
++++ b/rust-srec/crates/srec-api/src/api/routes/biliup.rs
+@@ -0,0 +1,105 @@
++use std::time::Duration;
++
++use axum::{Json, extract::State};
++use platforms_parser::extractor::platforms::bilibili::qr_login::{generate_qr, poll_upload_qr};
++use serde_json::{Value, json};
++use srec_core::domain::proxy::ProxyTarget;
++
++use crate::api::{
++    error::{ApiError, ApiResult},
++    extract::ApiJson,
++    server::AppState,
++};
++
++async fn login_client(state: &AppState) -> ApiResult<reqwest::Client> {
++    let builder = reqwest::Client::builder().timeout(Duration::from_secs(20));
++    let builder = match super::tool_account_proxy(state).await? {
++        ProxyTarget::Direct => builder.no_proxy(),
++        ProxyTarget::System => builder,
++        ProxyTarget::Explicit(p) => builder.proxy(
++            p.reqwest_proxy()
++                .map_err(|_| ApiError::validation("Invalid proxy"))?,
++        ),
++    };
++    builder
++        .build()
++        .map_err(|_| ApiError::internal("Cannot initialize login client"))
++}
++
++pub(super) async fn handle(
++    State(state): State<AppState>,
++    ApiJson(body): ApiJson<Value>,
++) -> ApiResult<Json<Value>> {
++    let service = &state.pipeline_manager.biliup;
++    let field = |key: &str| {
++        body[key]
++            .as_str()
++            .filter(|s| !s.is_empty())
++            .ok_or_else(|| ApiError::validation(format!("Missing {key}")))
++    };
++    let result = match field("action")? {
++        "groups" => service.group_catalog().await?,
++        "save_groups" => {
++            service
++                .save_groups(&body["previous"], &body["groups"], &body["bindings"])
++                .await?
++        }
++        "recent" => {
++            service
++                .recent(body["offset"].as_i64().unwrap_or_default().max(0))
++                .await?
++        }
++        "backups" => service.backup_accounts().await?,
++        "accounts" => service.accounts().await?,
++        "import_cookie_file" => {
++            service
++                .import_cookie_file(field("uid")?, &body["login"])
++                .await?
++        }
++        "scan_accounts" => service.scan_accounts().await?,
++        "import_account" => {
++            service
++                .import_account(field("uid")?, field("fingerprint")?)
++                .await?
++        }
++        "check" => service.check_account(&body).await?,
++        "forget" => {
++            service.forget(field("uid")?).await?;
++            json!({})
++        }
++        "history" => service.history(field("session_id")?).await?,
++        "season" => {
++            service.retry_season(field("article")?).await?;
++            json!({})
++        }
++        "confirm" | "reset" => {
++            let id = if body["action"] == "confirm" {
++                Some(field("bvid")?)
++            } else {
++                None
++            };
++            service
++                .resolve_part(field("article")?, field("session_id")?, field("path")?, id)
++                .await?;
++            json!({})
++        }
++        "qr" => {
++            let qr = generate_qr(&login_client(&state).await?)
++                .await
++                .map_err(|_| ApiError::validation("QR login unavailable"))?;
++            json!({"url":qr.url,"code":qr.auth_code})
++        }
++        "poll" => {
++            let mut poll = poll_upload_qr(&login_client(&state).await?, field("code")?)
++                .await
++                .map_err(|_| ApiError::validation("QR login check failed"))?;
++            match poll["code"].as_i64() {
++                Some(0) => service.store_login(poll["data"].take()).await?,
++                Some(86090 | 86039) => json!({"waiting":true}),
++                _ => return Err(ApiError::validation("QR expired or login rejected")),
++            }
++        }
++        _ => return Err(ApiError::validation("Unsupported Bilibili action")),
++    };
++    Ok(Json(result))
++}
+diff --git a/rust-srec/crates/srec-api/src/api/schemas.rs b/rust-srec/crates/srec-api/src/api/schemas.rs
+index 1a8352a65acab7786d512ee72eab7a4a0ad01ccc..9264cdefa37452efc509d9f54f64b1bb98c27e5d 100644
+--- a/rust-srec/crates/srec-api/src/api/schemas.rs
++++ b/rust-srec/crates/srec-api/src/api/schemas.rs
+@@ -344,6 +344,7 @@ pub enum ProgressKind {
+     Rclone,
+     Rship,
+     BaiduPcs,
++    Biliup,
+     AliyunPan,
+     CloudDrive2,
+     Compression,
+diff --git a/rust-srec/crates/srec-core/src/domain/processor.rs b/rust-srec/crates/srec-core/src/domain/processor.rs
+index ed96d8652c54fbd47c3b60eb926373a7b8e23bf8..98ce2e61ae54c4a87b8ff40b265243d3e90a536f 100644
+--- a/rust-srec/crates/srec-core/src/domain/processor.rs
++++ b/rust-srec/crates/srec-core/src/domain/processor.rs
+@@ -315,6 +315,7 @@ pub enum ProgressKind {
+     Rclone,
+     Rship,
+     BaiduPcs,
++    Biliup,
+     AliyunPan,
+     CloudDrive2,
+     Compression,
+diff --git a/rust-srec/crates/srec-core/src/domain/step_routes.rs b/rust-srec/crates/srec-core/src/domain/step_routes.rs
+index e40d7535e4341d5e05c29fb2e8924442e296da91..e6fec776f9ea32909111b8be49b44d58e98d164f 100644
+--- a/rust-srec/crates/srec-core/src/domain/step_routes.rs
++++ b/rust-srec/crates/srec-core/src/domain/step_routes.rs
+@@ -20,7 +20,15 @@ pub const PIPELINE_FIELDS: [&str; 3] = [
+ ];
+ 
+ /// The job types of the processors that take a proxy route.
+-const UPLOAD_PROCESSORS: [&str; 5] = ["rclone", "upload", "baidupcs", "rship", "aliyunpan"];
++const UPLOAD_PROCESSORS: [&str; 7] = [
++    "biliup",
++    "rclone",
++    "upload",
++    "baidupcs",
++    "baidupcs_cleanup",
++    "rship",
++    "aliyunpan",
++];
+ 
+ const ROUTE_KEY: &str = "proxy_route";
+ 
+diff --git a/rust-srec/crates/srec-pipeline/Cargo.toml b/rust-srec/crates/srec-pipeline/Cargo.toml
+index 7d57d67f959faba6b6bfcac88832b9aa955e4e1c..2f9a74e166ffc6f49a30032ee691a351a8015318 100644
+--- a/rust-srec/crates/srec-pipeline/Cargo.toml
++++ b/rust-srec/crates/srec-pipeline/Cargo.toml
+@@ -11,6 +11,10 @@ repository.workspace = true
+ workspace = true
+ 
+ [dependencies]
++regex = { workspace = true }
++reqwest = { workspace = true }
++tempfile = { workspace = true }
++sha2 = { workspace = true }
+ async-trait = { workspace = true }
+ bytes = { workspace = true }
+ dashmap = { workspace = true }
+@@ -29,10 +33,13 @@ tokio-util = { workspace = true }
+ tracing = { workspace = true }
+ uuid = { workspace = true }
+ 
++[target.'cfg(target_os = "linux")'.dependencies]
++nix = { version = "0.31.4", features = ["term","fs"] }
++
+ [dev-dependencies]
++indicatif = { workspace = true }
+ process-utils = { path = "../../../crates/process-utils" }
+ srec-sqlite = { workspace = true, features = ["test-support"] }
+-tempfile = { workspace = true }
+ tokio = { workspace = true, features = ["test-util"] }
+ 
+ [features]
+diff --git a/rust-srec/crates/srec-pipeline/src/biliup.rs b/rust-srec/crates/srec-pipeline/src/biliup.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..128c7421d4ec98697443444765d0abd523979587
+--- /dev/null
++++ b/rust-srec/crates/srec-pipeline/src/biliup.rs
+@@ -0,0 +1,547 @@
++//! Bilibili submission orchestration. Only confirmed BVIDs advance a part.
++mod accounts;
++mod backup;
++mod cover;
++mod groups;
++mod progress;
++mod season;
++mod store;
++mod submit;
++
++use async_trait::async_trait;
++use jiff::Timestamp;
++use serde_json::{Value as V, json};
++use sha2::{Digest, Sha256};
++use sqlx::SqlitePool;
++use srec_core::{
++    CoreError, CoreResult as Result,
++    domain::{
++        processor::{Needs, ProcessorContract, Produces},
++        proxy::{ProxyRoute, ProxyRouteResolver, ProxyTarget, upload_target},
++    },
++};
++use srec_processors::{
++    Processor, ProcessorContext, ProcessorInput, ProcessorOutput, ProcessorType, UploadItemStatus,
++    UploadResultItem,
++};
++use std::{collections::BTreeSet, path::Path, sync::Arc, time::Instant};
++use tokio::sync::Mutex;
++
++use season::Client;
++
++fn invalid(s: impl Into<String>) -> CoreError {
++    CoreError::Validation(s.into())
++}
++fn db(e: sqlx::Error) -> CoreError {
++    CoreError::Other(format!("Bilibili state: {e}"))
++}
++fn text<'a>(v: &'a V, k: &str, d: &'a str) -> &'a str {
++    v[k].as_str()
++        .map(str::trim)
++        .filter(|s| !s.is_empty())
++        .unwrap_or(d)
++}
++fn positive(v: &V, k: &str) -> Option<i64> {
++    v[k].as_i64().filter(|v| *v > 0)
++}
++fn valid_bv(s: &str) -> bool {
++    s.starts_with("BV") && s.len() == 12 && s.bytes().all(|b| b.is_ascii_alphanumeric())
++}
++
++pub struct Biliup {
++    profiles: Option<Arc<srec_sqlite::repositories::CredentialProfileRepository>>,
++    account_dir: std::path::PathBuf,
++    account_lock: Mutex<()>,
++    pool: Option<SqlitePool>,
++    routes: Option<Arc<dyn ProxyRouteResolver>>,
++    articles: dashmap::DashMap<String, std::sync::Weak<Mutex<()>>>,
++    seasons: Mutex<()>,
++}
++
++fn apply_settings(cfg: &mut V, settings: &V) {
++    for k in [
++        "account",
++        "watermark",
++        "no_disturbance",
++        "tag",
++        "season_id",
++        "tid",
++        "title_template",
++    ] {
++        if !settings[k].is_null() && !matches!(settings[k].as_str(), Some("" | "inherit")) {
++            cfg[k] = settings[k].clone();
++        }
++    }
++}
++
++fn resolve(mut cfg: V, streamer: &str) -> Result<V> {
++    if !cfg.is_object() {
++        return Err(invalid("Invalid Bilibili preset"));
++    }
++    let groups = cfg
++        .as_object_mut()
++        .and_then(|o| o.remove("groups"))
++        .unwrap_or(json!([]));
++    let mut seen = BTreeSet::new();
++    let mut names = BTreeSet::new();
++    cfg["group_name"] = json!(streamer);
++    cfg["streamer_tags"] = json!(streamer);
++    for group in groups
++        .as_array()
++        .ok_or_else(|| invalid("Invalid streamer groups"))?
++    {
++        let name = text(group, "name", "");
++        let members = group["members"]
++            .as_array()
++            .ok_or_else(|| invalid("Group requires members"))?;
++        if !names.insert(name) {
++            return Err(invalid("Repeated group name"));
++        }
++        if name.is_empty() || members.is_empty() {
++            return Err(invalid("Missing group name or members"));
++        }
++        for member in members {
++            let member = member.as_str().unwrap_or("").trim();
++            if member.is_empty() || !seen.insert(member) {
++                return Err(invalid("Empty or repeated group member"));
++            }
++            if member != streamer {
++                continue;
++            }
++            cfg["group_name"] = json!(name);
++            cfg["streamer_tags"] = json!(
++                members
++                    .iter()
++                    .filter_map(V::as_str)
++                    .collect::<Vec<_>>()
++                    .join(",")
++            );
++            apply_settings(&mut cfg, group);
++        }
++    }
++    Ok(cfg)
++}
++
++fn version(c: &V, path: &str) -> Result<Option<&'static str>> {
++    let ext = Path::new(path)
++        .extension()
++        .and_then(|v| v.to_str())
++        .unwrap_or("")
++        .to_ascii_lowercase();
++    if !matches!(
++        ext.as_str(),
++        "mp4" | "flv" | "mkv" | "ts" | "mov" | "m4v" | "webm"
++    ) {
++        return Ok(None);
++    }
++    match text(c, "version", "auto") {
++        "clean" => Ok(Some("clean")),
++        "danmu" => Ok(Some("danmu")),
++        "auto" => match ext.as_str() {
++            "flv" => Ok(Some("clean")),
++            "mp4" => Ok(Some("danmu")),
++            _ => Ok(None),
++        },
++        "pattern" => {
++            let name = Path::new(path)
++                .file_name()
++                .and_then(|v| v.to_str())
++                .unwrap_or("");
++            let hit = |key| -> Result<bool> {
++                let pattern = text(c, key, "");
++                Ok(!pattern.is_empty()
++                    && regex::Regex::new(pattern)
++                        .map_err(|_| invalid("Invalid version pattern"))?
++                        .is_match(name))
++            };
++            match (hit("clean_pattern")?, hit("danmu_pattern")?) {
++                (true, false) => Ok(Some("clean")),
++                (false, true) => Ok(Some("danmu")),
++                (false, false) => Ok(None),
++                _ => Err(invalid("Overlapping version patterns")),
++            }
++        }
++        _ => Err(invalid("Invalid Bilibili version mode")),
++    }
++}
++
++struct Batch<'a> {
++    totals: progress::Totals,
++    cfg: V,
++    day: String,
++    title: String,
++    uid: i64,
++    proxy: ProxyTarget,
++    input: &'a ProcessorInput,
++    ctx: &'a ProcessorContext,
++}
++impl Batch<'_> {
++    fn key(&self, path: &str, version: &str) -> Result<String> {
++        let group = text(&self.cfg, "group_name", "");
++        let scope = match text(&self.cfg, "mode", "group_day") {
++            "group_day" if self.cfg["group_key"].is_string() => {
++                json!(["group_id", self.cfg["group_key"], self.day])
++            }
++            "group_day" | "streamer_day" if self.cfg["streamer_key"].is_string() => {
++                json!(["streamer_id", self.cfg["streamer_key"], self.day])
++            }
++            "group_day" => json!(["group", group, self.day]),
++            "streamer_day" => json!([
++                "streamer",
++                self.input.streamer_id,
++                self.input.streamer_name,
++                self.day
++            ]),
++            "session" => json!(["session", self.input.session_id]),
++            "file" => json!(["file", self.input.session_id, path]),
++            _ => return Err(invalid("Invalid Bilibili merge mode")),
++        };
++        use std::fmt::Write;
++        let mut key = String::with_capacity(64);
++        for byte in Sha256::digest(json!([self.uid, scope, version]).to_string()) {
++            write!(key, "{byte:02x}").map_err(|_| invalid("Invalid submission key"))?;
++        }
++        Ok(key)
++    }
++}
++
++impl Biliup {
++    pub(crate) fn new(
++        pool: Option<SqlitePool>,
++        routes: Option<Arc<dyn ProxyRouteResolver>>,
++        profiles: Option<Arc<srec_sqlite::repositories::CredentialProfileRepository>>,
++    ) -> Self {
++        Self {
++            profiles,
++            account_dir: std::env::var_os("BILIUP_CONFIG_DIR")
++                .map(std::path::PathBuf::from)
++                .unwrap_or_else(|| "config".into()),
++            account_lock: Mutex::new(()),
++            pool,
++            routes,
++            articles: Default::default(),
++            seasons: Mutex::new(()),
++        }
++    }
++    fn pool(&self) -> Result<&SqlitePool> {
++        self.pool
++            .as_ref()
++            .ok_or_else(|| invalid("Bilibili storage unavailable"))
++    }
++    async fn lock(&self, key: &str) -> tokio::sync::OwnedMutexGuard<()> {
++        self.articles.retain(|_, v| v.strong_count() > 0);
++        let lock = {
++            let mut entry = self.articles.entry(key.to_owned()).or_default();
++            entry.upgrade().unwrap_or_else(|| {
++                let m = Arc::new(Mutex::new(()));
++                *entry = Arc::downgrade(&m);
++                m
++            })
++        };
++        lock.lock_owned().await
++    }
++    async fn proxy(&self, c: &V) -> Result<ProxyTarget> {
++        let route = if c["proxy_route"].is_null() {
++            ProxyRoute::Inherit
++        } else {
++            serde_json::from_value(c["proxy_route"].clone())
++                .map_err(|_| invalid("Invalid proxy route"))?
++        };
++        upload_target(self.routes.as_deref(), &route).await
++    }
++    async fn same_day_count(&self, b: &Batch<'_>) -> Option<i64> {
++        let date = b.day.parse::<jiff::civil::Date>().ok()?;
++        let midnight = |d: jiff::civil::Date| {
++            d.at(0, 0, 0, 0)
++                .in_tz(text(&b.cfg, "timezone", "Asia/Shanghai"))
++                .ok()
++                .map(|t| t.timestamp().as_millisecond())
++        };
++        let start = midnight(date)?;
++        let end = midnight(date.tomorrow().ok()?)?;
++        let group = b.cfg["group_key"].as_str();
++        let count=sqlx::query_scalar("SELECT count(*) FROM live_sessions s WHERE s.start_time>=? AND s.start_time<? AND ((? IS NULL AND s.streamer_id=?) OR s.streamer_id IN (SELECT streamer_id FROM bili_upload_group_members WHERE group_id=?))")
++            .bind(start).bind(end).bind(group).bind(b.cfg["streamer_key"].as_str()).bind(group).fetch_one(self.pool().ok()?).await;
++        match count {
++            Ok(n) => Some(n),
++            Err(e) => {
++                tracing::warn!(error=%e,"Cannot count Bilibili recording sessions");
++                None
++            }
++        }
++    }
++    async fn batch<'a>(
++        &self,
++        input: &'a ProcessorInput,
++        ctx: &'a ProcessorContext,
++    ) -> Result<Batch<'a>> {
++        let raw: V = serde_json::from_str(input.config.as_deref().unwrap_or("{}"))
++            .map_err(|_| invalid("Invalid Bilibili configuration"))?;
++        type SessionInfo = (i64, String, String, Option<String>);
++        let session:Option<SessionInfo>=sqlx::query_as("SELECT start_time,coalesce(streamer_name,''),coalesce(titles,'[]'),streamer_id FROM live_sessions WHERE id=?").bind(&input.session_id).fetch_optional(self.pool()?).await.map_err(db)?;
++        let (start, name, titles, recorded_id) = session.unwrap_or_else(|| {
++            (
++                input
++                    .session_start
++                    .unwrap_or(input.created_at)
++                    .as_millisecond(),
++                String::new(),
++                String::new(),
++                Some(input.streamer_id.clone()),
++            )
++        });
++        let streamer = if name.is_empty() {
++            input.streamer_name.as_deref().unwrap_or("")
++        } else {
++            &name
++        };
++        if streamer.is_empty() || input.session_id.is_empty() {
++            return Err(invalid(
++                "Bilibili upload needs a recording session and streamer",
++            ));
++        }
++        let cfg = self
++            .resolve_group(raw, recorded_id.as_deref().unwrap_or_default(), streamer)
++            .await?;
++        let day = Timestamp::from_millisecond(start)
++            .and_then(|t| t.in_tz(text(&cfg, "timezone", "Asia/Shanghai")))
++            .map_err(|_| invalid("Invalid recording date or time zone"))?
++            .date()
++            .to_string();
++        let titles: V = serde_json::from_str(&titles).unwrap_or_default();
++        let title = titles
++            .as_array()
++            .and_then(|a| {
++                a.iter()
++                    .map(|t| text(t, "title", ""))
++                    .find(|s| !s.is_empty())
++            })
++            .or(input.session_title.as_deref())
++            .unwrap_or("")
++            .to_owned();
++        let login = self.login(&cfg).await?;
++        let proxy = self.proxy(&cfg).await?;
++        let client = Client::from_login(&login, &proxy)?;
++        let (uid, uname) = client.identity().await?;
++        if !text(&cfg, "account", "").is_empty() && text(&cfg, "account", "") != uid.to_string() {
++            return Err(invalid("Bilibili account UID changed"));
++        }
++        ctx.info(format!("[bili-upload] 投稿账号: {uname} (UID {uid})"));
++        Ok(Batch {
++            totals: Default::default(),
++            cfg,
++            day,
++            title,
++            uid,
++            proxy,
++            input,
++            ctx,
++        })
++    }
++}
++
++#[async_trait]
++impl Processor for Biliup {
++    fn processor_type(&self) -> ProcessorType {
++        ProcessorType::Upload
++    }
++    fn name(&self) -> &'static str {
++        "Biliup"
++    }
++    fn job_types(&self) -> Vec<&'static str> {
++        vec!["biliup"]
++    }
++    fn contract(&self) -> ProcessorContract {
++        ProcessorContract {
++            accepts: &[],
++            needs: Needs::Single,
++            produces: Produces::Passthrough,
++            passes_on_skipped: false,
++            tools: &[],
++            checked: true,
++        }
++    }
++    async fn process(
++        &self,
++        input: &ProcessorInput,
++        ctx: &ProcessorContext,
++    ) -> Result<ProcessorOutput> {
++        let start = Instant::now();
++        let batch = self
++            .batch(input, ctx)
++            .await
++            .inspect_err(|e| ctx.error(format!("[bili-upload] 投稿准备失败: {e}")))?;
++        self.process_batch(batch, start).await
++    }
++}
++
++impl Biliup {
++    async fn process_batch(&self, mut batch: Batch<'_>, start: Instant) -> Result<ProcessorOutput> {
++        let input = batch.input;
++        let ctx = batch.ctx;
++        ctx.info(format!(
++            "[bili-upload] 合并方式 {} · 投稿接口 {} · 线路 {} · 并发 {} · 水印 {} · 不推送更新 {} · 合集 {}",
++            text(&batch.cfg, "mode", "group_day"),
++            text(&batch.cfg, "submit", "web"),
++            text(&batch.cfg, "line", "txa"),
++            positive(&batch.cfg, "limit").unwrap_or(20),
++            text(&batch.cfg, "watermark", "off"),
++            text(&batch.cfg, "no_disturbance", "inherit"),
++            positive(&batch.cfg, "season_id").map_or_else(|| "关闭".into(), |v| v.to_string())
++        ));
++        let mut result = ProcessorOutput::default();
++        let mut paths = input.inputs.clone();
++        paths.sort_by_key(|p| (Path::new(p).file_name().map(ToOwned::to_owned), p.clone()));
++        paths.dedup();
++        let mut plan = Vec::new();
++        for path in paths {
++            let v = version(&batch.cfg, &path)?;
++            let size = if v.is_some() {
++                tokio::fs::metadata(&path).await.map_or(0, |m| m.len())
++            } else {
++                0
++            };
++            if v.is_some() {
++                batch.totals.files += 1;
++                batch.totals.bytes += size;
++            }
++            plan.push((path, v, size));
++        }
++        let mut ids = [BTreeSet::new(), BTreeSet::new()];
++        for (i, v) in ["clean", "danmu"].iter().enumerate() {
++            if text(&batch.cfg, "mode", "group_day") != "file" {
++                let key = batch.key("", v)?;
++                if let Some(id) = sqlx::query_scalar::<_, String>(
++                    "SELECT bvid FROM bili_submissions WHERE article=? AND bvid IS NOT NULL",
++                )
++                .bind(key)
++                .fetch_optional(self.pool()?)
++                .await
++                .map_err(db)?
++                {
++                    ids[i].insert(id);
++                }
++            }
++        }
++        let describe = |set: &BTreeSet<String>, fallback: &str| {
++            if set.is_empty() {
++                fallback.to_owned()
++            } else {
++                set.iter().cloned().collect::<Vec<_>>().join(",")
++            }
++        };
++        let sessions = self.same_day_count(&batch).await;
++        ctx.info(format!(
++            "[bili-upload] 会话={} 主播={} 组={} 日期={} 同组同日会话={} 清屏BVID={} 弹幕BVID={}",
++            input.session_id,
++            input.streamer_name.as_deref().unwrap_or("-"),
++            text(&batch.cfg, "group_name", "-"),
++            batch.day,
++            sessions.map_or_else(|| "未知".to_owned(), |n| n.to_string()),
++            describe(&ids[0], "未创建"),
++            describe(&ids[1], "未创建")
++        ));
++        ctx.info(format!(
++            "[bili-upload] 最终投稿标签: {}",
++            submit::tags(&batch, "clean")
++        ));
++        ctx.info(format!("[bili-upload] 使用平台账号 UID {}", batch.uid));
++        ctx.info(format!(
++            "[bili-upload] 不生成更新推送: {}",
++            match text(&batch.cfg, "no_disturbance", "inherit") {
++                "on" => "1",
++                "off" => "0",
++                _ => "继承 EXTRA_FIELDS / 默认",
++            }
++        ));
++        let mut skips = 0;
++        for (path, v, planned) in plan {
++            let Some(v) = v else {
++                result.outputs.push(path);
++                continue;
++            };
++            batch.totals.current = planned;
++            let name = srec_core::domain::processor::progress_file_name(&path).unwrap_or_default();
++            ctx.info(format!(
++                "[bili-upload] [{}/{}] {} · {name} · {:.2} MiB",
++                batch.totals.finished + 1,
++                batch.totals.files,
++                if v == "danmu" {
++                    "弹幕版"
++                } else {
++                    "清屏版"
++                },
++                planned as f64 / 1048576.
++            ));
++            batch.totals.report(
++                ctx,
++                &path,
++                0,
++                None,
++                Some(srec_core::domain::processor::JobPhase::Preparing),
++            );
++            let (bv, skipped, size) = self.send_part(&batch, &path, v).await.inspect_err(|e| {
++                ctx.error(format!("[bili-upload] 分段处理失败: {path}，原因: {e}"));
++                ctx.error(format!(
++                    "[bili-upload] 上传汇总: 成功={} 失败=1 跳过={skips}",
++                    batch.totals.finished - skips
++                ));
++            })?;
++            batch.totals.bytes = batch.totals.bytes - planned + size;
++            batch.totals.confirmed += size;
++            batch.totals.finished += 1;
++            batch.totals.report(ctx, &path, 0, None, None);
++            skips += u64::from(skipped);
++            if skipped {
++                ctx.info(format!("[bili-upload] 跳过已上传分段: {name}"));
++            }
++            ids[usize::from(v == "danmu")].insert(bv.clone());
++            result.succeeded_inputs.push(path.clone());
++            result.uploads.push(UploadResultItem {
++                local_path: path.clone(),
++                remote_path: Some(format!("https://www.bilibili.com/video/{bv}")),
++                status: if skipped {
++                    UploadItemStatus::Skipped
++                } else {
++                    UploadItemStatus::Completed
++                },
++                size_bytes: Some(size),
++                error: None,
++            });
++            result.outputs.push(path);
++        }
++        if result.uploads.is_empty() {
++            return Err(invalid("No matching Bilibili videos"));
++        }
++        if batch.cfg["remove_source_after_upload"] == true {
++            for u in &result.uploads {
++                if !matches!(u.status, UploadItemStatus::Completed) {
++                    continue;
++                }
++                let path = &u.local_path;
++                if tokio::fs::metadata(path).await.ok().map(|m| m.len()) != u.size_bytes {
++                    return Err(invalid("Local file changed after upload"));
++                }
++                tokio::fs::remove_file(path)
++                    .await
++                    .map_err(|_| invalid("Could not remove uploaded video"))?;
++                result.outputs.retain(|p| p != path);
++            }
++        }
++        result.duration_secs = start.elapsed().as_secs_f64();
++        ctx.info(format!(
++            "[bili-upload] 上传汇总: 成功={} 失败=0 跳过={skips}",
++            batch.totals.finished - skips
++        ));
++        ctx.info(format!(
++            "[bili-upload] 本次工作流结束: {} -> 清屏={}, 弹幕={}",
++            input.session_id,
++            describe(&ids[0], "无"),
++            describe(&ids[1], "无")
++        ));
++        Ok(result)
++    }
++}
++
++#[cfg(test)]
++mod tests;
+diff --git a/rust-srec/crates/srec-pipeline/src/biliup/accounts.rs b/rust-srec/crates/srec-pipeline/src/biliup/accounts.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..045200d7f2cb0716d6067988900acc0fcc9d9c04
+--- /dev/null
++++ b/rust-srec/crates/srec-pipeline/src/biliup/accounts.rs
+@@ -0,0 +1,425 @@
++use std::collections::{BTreeMap, BTreeSet};
++
++use serde_json::{Value as V, json};
++use sha2::{Digest, Sha256};
++use srec_core::{
++    CoreResult as Result,
++    domain::{
++        credential::{
++            CredentialMaterial, CredentialOwner, CredentialProfile, RefreshedCredentials,
++        },
++        proxy::ProxyRoute,
++    },
++};
++use srec_sqlite::repositories::CredentialProfileRepository;
++use tokio::{fs, io::AsyncWriteExt};
++
++use super::{Biliup, Client, db, invalid, text};
++
++const PLATFORM: &str = "platform-bilibili";
++
++fn login_uid(login: &V) -> Option<i64> {
++    let cookies = login["cookie_info"]["cookies"].as_array()?;
++    let value = |key: &str| {
++        cookies
++            .iter()
++            .find(|c| c["name"] == key)
++            .map(|c| text(c, "value", ""))
++            .filter(|s| !s.is_empty())
++    };
++    value("SESSDATA")?;
++    value("bili_jct")?;
++    let uid = value("DedeUserID")?
++        .parse::<i64>()
++        .ok()
++        .filter(|id| *id > 0)?;
++    let mid = &login["token_info"]["mid"];
++    if !mid.is_null() && mid.as_i64().or_else(|| mid.as_str()?.parse().ok()) != Some(uid) {
++        return None;
++    }
++    Some(uid)
++}
++
++fn material(login: &V) -> Result<CredentialMaterial> {
++    let cookies = login["cookie_info"]["cookies"]
++        .as_array()
++        .ok_or_else(|| invalid("Missing Bilibili cookies"))?;
++    let mut pairs = Vec::new();
++    let mut names = BTreeSet::new();
++    for c in cookies {
++        let name = text(c, "name", "");
++        let value = c["value"]
++            .as_str()
++            .ok_or_else(|| invalid("Invalid cookie value"))?;
++        if name.is_empty()
++            || name.contains([';', '='])
++            || value.contains(';')
++            || !names.insert(name)
++        {
++            return Err(invalid("Invalid or duplicate Bilibili cookie"));
++        }
++        pairs.push(format!("{name}={value}"));
++    }
++    let token = |key: &str| {
++        login["token_info"][key]
++            .as_str()
++            .filter(|s| !s.trim().is_empty())
++            .map(str::to_owned)
++            .ok_or_else(|| invalid("Missing Bilibili OAuth tokens. Scan to log in."))
++    };
++    Ok(CredentialMaterial {
++        cookies: pairs.join("; "),
++        access_token: Some(token("access_token")?),
++        refresh_token: Some(token("refresh_token")?),
++        reauth_config: None,
++    })
++}
++
++fn uid_of(profile: &CredentialProfile) -> Option<i64> {
++    profile
++        .cookies
++        .split(';')
++        .find_map(|s| s.trim().strip_prefix("DedeUserID=")?.parse::<i64>().ok())
++        .filter(|uid| *uid > 0)
++}
++
++fn to_login(profile: &CredentialProfile) -> Option<V> {
++    let uid = uid_of(profile)?;
++    let access = profile
++        .access_token
++        .as_deref()
++        .filter(|t| !t.trim().is_empty())?;
++    let refresh = profile
++        .refresh_token
++        .as_deref()
++        .filter(|t| !t.trim().is_empty())?;
++    let cookies = profile
++        .cookies
++        .split(';')
++        .filter_map(|pair| {
++            let (name, value) = pair.trim().split_once('=')?;
++            Some(json!({"name":name,"value":value}))
++        })
++        .collect::<Vec<_>>();
++    let login = json!({"cookie_info":{"cookies":cookies},"token_info":{"mid":uid,"access_token":access,"refresh_token":refresh,"expires_in":0},"sso":[],"platform":"BiliTV"});
++    (login_uid(&login) == Some(uid)).then_some(login)
++}
++
++pub(super) struct CliLogin {
++    pub(super) path: String,
++    _dir: tempfile::TempDir,
++    profile: CredentialProfile,
++}
++
++struct Candidate {
++    uid: i64,
++    file: String,
++    fingerprint: String,
++    login: V,
++}
++
++impl Biliup {
++    fn repository(&self) -> Result<&CredentialProfileRepository> {
++        self.profiles
++            .as_deref()
++            .ok_or_else(|| invalid("Platform account storage unavailable"))
++    }
++
++    async fn native_profiles(&self) -> Result<Vec<CredentialProfile>> {
++        let owner = CredentialOwner::Platform {
++            platform_id: PLATFORM.into(),
++        };
++        let mut profiles = self
++            .repository()?
++            .accessible(&owner, PLATFORM)
++            .await
++            .map_err(|_| invalid("Cannot load Bilibili platform accounts"))?;
++        profiles.sort_by_key(|p| std::cmp::Reverse((p.enabled, p.updated_at)));
++        Ok(profiles)
++    }
++
++    pub(super) async fn save_profile(&self, login: &V, name: &str, rename: bool) -> Result<V> {
++        let uid = login_uid(login).ok_or_else(|| invalid("Invalid biliup login or UID"))?;
++        let material = material(login)?;
++        let repo = self.repository()?;
++        let existing = self
++            .native_profiles()
++            .await?
++            .into_iter()
++            .find(|p| uid_of(p) == Some(uid));
++        let profile = match existing {
++            Some(p) => repo
++                .update(
++                    &p.id,
++                    p.version,
++                    rename.then_some(name),
++                    None,
++                    Some(&material),
++                    None,
++                )
++                .await
++                .map_err(|_| invalid("Cannot update Bilibili platform account"))?,
++            None => repo
++                .create(PLATFORM, name, true, &material, &ProxyRoute::Inherit)
++                .await
++                .map_err(|_| invalid("Cannot create Bilibili platform account"))?,
++        };
++        // A blank path marks a completed import. No credential is read from this cache.
++        sqlx::query("INSERT INTO bili_accounts(uid,name,cookie_path) VALUES(?,?,'') ON CONFLICT(uid) DO UPDATE SET name=excluded.name,cookie_path=''")
++            .bind(uid).bind(&profile.label).execute(self.pool()?).await.map_err(db)?;
++        Ok(json!({"uid":uid.to_string(),"name":profile.label}))
++    }
++
++    async fn candidates(&self) -> Result<Vec<Candidate>> {
++        let dir = &self.account_dir;
++        match fs::symlink_metadata(dir).await {
++            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
++            Ok(meta) if meta.is_dir() => {}
++            _ => return Err(invalid("Invalid biliup import directory")),
++        }
++        let fail = |_| invalid("Cannot scan config");
++        let mut entries = fs::read_dir(dir).await.map_err(fail)?;
++        let mut files = Vec::new();
++        while let Some(entry) = entries.next_entry().await.map_err(fail)? {
++            let path = entry.path();
++            if !path
++                .extension()
++                .is_some_and(|e| e.eq_ignore_ascii_case("json"))
++                || !fs::symlink_metadata(&path)
++                    .await
++                    .is_ok_and(|m| m.is_file() && m.len() < 2_000_000)
++            {
++                continue;
++            }
++            let Ok(bytes) = fs::read(&path).await else {
++                continue;
++            };
++            let Ok(login) = serde_json::from_slice::<V>(&bytes) else {
++                continue;
++            };
++            let Some(uid) = login_uid(&login) else {
++                continue;
++            };
++            if material(&login).is_err() {
++                continue;
++            }
++            let file = entry.file_name().to_string_lossy().into_owned();
++            let mut digest = Sha256::new();
++            digest.update(file.as_bytes());
++            digest.update([0]);
++            digest.update(&bytes);
++            use std::fmt::Write;
++            let mut fingerprint = String::with_capacity(64);
++            for byte in digest.finalize() {
++                write!(fingerprint, "{byte:02x}")
++                    .map_err(|_| invalid("Invalid file fingerprint"))?;
++            }
++            files.push(Candidate {
++                uid,
++                file,
++                fingerprint,
++                login,
++            });
++        }
++        files.sort_by(|a, b| a.file.cmp(&b.file));
++        Ok(files)
++    }
++
++    pub async fn scan_accounts(&self) -> Result<V> {
++        let existing: BTreeSet<_> = self
++            .native_profiles()
++            .await?
++            .iter()
++            .filter_map(uid_of)
++            .collect();
++        let accounts = self
++            .candidates()
++            .await?
++            .into_iter()
++            .map(|c| {
++                json!({
++                    "uid":c.uid.to_string(),
++                    "file":c.file,
++                    "fingerprint":c.fingerprint,
++                    "existing":existing.contains(&c.uid)
++                })
++            })
++            .collect();
++        Ok(V::Array(accounts))
++    }
++
++    pub async fn import_account(&self, uid: &str, fingerprint: &str) -> Result<V> {
++        // Recheck the selected content without accepting paths from the browser.
++        let candidate = self
++            .candidates()
++            .await?
++            .into_iter()
++            .find(|c| c.uid.to_string() == uid && c.fingerprint == fingerprint)
++            .ok_or_else(|| invalid("Account file changed. Scan again."))?;
++        self.verified_login(candidate.login, true).await
++    }
++
++    pub(super) async fn stored(&self) -> Result<BTreeMap<String, CredentialProfile>> {
++        let hidden = sqlx::query_scalar::<_, i64>(
++            "SELECT uid FROM bili_accounts WHERE cookie_path='' AND name=''",
++        )
++        .fetch_all(self.pool()?)
++        .await
++        .map_err(db)?;
++        let mut profiles = BTreeMap::new();
++        for p in self.native_profiles().await? {
++            if p.enabled
++                && let Some(uid) = uid_of(&p)
++                && !hidden.contains(&uid)
++                && to_login(&p).is_some()
++            {
++                profiles.entry(uid.to_string()).or_insert(p);
++            }
++        }
++        Ok(profiles)
++    }
++
++    pub async fn accounts(&self) -> Result<V> {
++        Ok(V::Array(
++            self.stored()
++                .await?
++                .into_iter()
++                .map(|(uid, p)| json!({"uid":uid,"name":p.label}))
++                .collect(),
++        ))
++    }
++
++    async fn profile(&self, c: &V) -> Result<CredentialProfile> {
++        if c.get("cookie_path").is_some() {
++            return Err(invalid("Server cookie paths are not accepted"));
++        }
++        self.stored()
++            .await?
++            .remove(text(c, "account", ""))
++            .ok_or_else(|| invalid("Select an enabled Bilibili platform account with QR login"))
++    }
++
++    pub(super) async fn login(&self, c: &V) -> Result<V> {
++        to_login(&self.profile(c).await?)
++            .ok_or_else(|| invalid("Incomplete Bilibili platform account"))
++    }
++
++    pub async fn check_account(&self, c: &V) -> Result<V> {
++        let client = Client::from_login(&self.login(c).await?, &self.proxy(c).await?)?;
++        let (uid, name) = client.identity().await?;
++        if text(c, "account", "") != uid.to_string() {
++            return Err(invalid("Bilibili account UID changed"));
++        }
++        Ok(json!({"uid":uid.to_string(),"name":name}))
++    }
++
++    pub async fn import_cookie_file(&self, uid: &str, login: &V) -> Result<V> {
++        let expected = login_uid(login).ok_or_else(|| invalid("Invalid biliup cookie file"))?;
++        if uid != expected.to_string() {
++            return Err(invalid("Bilibili account UID changed"));
++        }
++        material(login)?;
++        self.verified_login(login.clone(), true).await
++    }
++
++    pub async fn store_login(&self, login: V) -> Result<V> {
++        self.verified_login(login, false).await
++    }
++
++    async fn verified_login(&self, login: V, rename: bool) -> Result<V> {
++        let expected = login_uid(&login).ok_or_else(|| invalid("Invalid Bilibili login or UID"))?;
++        let client = Client::from_login(&login, &self.proxy(&json!({})).await?)?;
++        let (uid, name) = client.identity().await?;
++        if uid != expected {
++            return Err(invalid("Bilibili account UID changed"));
++        }
++        let _guard = self.account_lock.lock().await;
++        if name.trim().is_empty() {
++            return Err(invalid("Missing Bilibili account name"));
++        }
++        self.save_profile(&login, &name, rename).await
++    }
++
++    pub async fn forget(&self, uid: &str) -> Result<()> {
++        let _guard = self.account_lock.lock().await;
++        let id = uid
++            .parse::<i64>()
++            .map_err(|_| invalid("Invalid Bilibili UID"))?;
++        // Unlisting must not disable a platform profile used by a recording.
++        sqlx::query("INSERT INTO bili_accounts(uid,name,cookie_path) VALUES(?,'','') ON CONFLICT(uid) DO UPDATE SET name='',cookie_path=''")
++            .bind(id).execute(self.pool()?).await.map_err(db)?;
++        Ok(())
++    }
++
++    pub(super) async fn cli_login(&self, b: &super::Batch<'_>) -> Result<CliLogin> {
++        let p = self.profile(&b.cfg).await?;
++        let login = to_login(&p).ok_or_else(|| invalid("Incomplete Bilibili credentials"))?;
++        if login_uid(&login) != Some(b.uid) {
++            return Err(invalid("Bilibili account UID changed"));
++        }
++        let mut builder = tempfile::Builder::new();
++        #[cfg(unix)]
++        {
++            use std::os::unix::fs::PermissionsExt;
++            builder.permissions(std::fs::Permissions::from_mode(0o700));
++        }
++        let dir = builder
++            .prefix("biliup-")
++            .tempdir()
++            .map_err(|_| invalid("Cannot create private login directory"))?;
++        let file = dir.path().join("login.json");
++        let mut options = fs::OpenOptions::new();
++        options.create_new(true).write(true);
++        #[cfg(unix)]
++        options.mode(0o600);
++        let mut out = options
++            .open(&file)
++            .await
++            .map_err(|_| invalid("Cannot create temporary login"))?;
++        out.write_all(login.to_string().as_bytes())
++            .await
++            .map_err(|_| invalid("Cannot write temporary login"))?;
++        out.flush()
++            .await
++            .map_err(|_| invalid("Cannot flush temporary login"))?;
++        Ok(CliLogin {
++            path: file
++                .to_str()
++                .ok_or_else(|| invalid("Invalid temporary path"))?
++                .to_owned(),
++            _dir: dir,
++            profile: p,
++        })
++    }
++
++    pub(super) async fn sync_login(&self, file: &CliLogin) -> Result<()> {
++        let profile = &file.profile;
++        let bytes = fs::read(&file.path)
++            .await
++            .map_err(|_| invalid("Cannot read refreshed login"))?;
++        let login: V =
++            serde_json::from_slice(&bytes).map_err(|_| invalid("Invalid refreshed login"))?;
++        if login_uid(&login) != uid_of(profile) {
++            return Err(invalid("Refreshed account UID changed"));
++        }
++        if to_login(profile).as_ref() == Some(&login) {
++            return Ok(());
++        }
++        let m = material(&login)?;
++        let replacement = RefreshedCredentials {
++            cookies: m.cookies,
++            access_token: m.access_token,
++            refresh_token: m.refresh_token,
++            expires_at: None,
++        };
++        self.repository()?
++            .refreshed(profile, &replacement)
++            .await
++            .map_err(|_| {
++                invalid(
++                    "Cannot write refreshed credentials. The platform account may have changed.",
++                )
++            })?;
++        Ok(())
++    }
++}
+diff --git a/rust-srec/crates/srec-pipeline/src/biliup/backup.rs b/rust-srec/crates/srec-pipeline/src/biliup/backup.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..0ed7a3561643e62b637b9260a1558b2fb33043fd
+--- /dev/null
++++ b/rust-srec/crates/srec-pipeline/src/biliup/backup.rs
+@@ -0,0 +1,146 @@
++use async_trait::async_trait;
++use serde_json::{Value as V, json};
++use srec_core::CoreResult as Result;
++use srec_processors::baidupcs::{BackupAccounts, BackupSettings};
++
++use super::{Biliup, db, invalid};
++
++impl Biliup {
++    pub async fn backup_accounts(&self) -> Result<V> {
++        let accounts = srec_processors::baidupcs::shared::accounts().await?;
++        Ok(V::Array(accounts.into_iter().map(|account|json!({"uid":account.uid.to_string(),"name":account.name,"active":account.active})).collect()))
++    }
++}
++
++#[async_trait]
++impl BackupAccounts for Biliup {
++    async fn resolve_backup(&self, streamer: &str, session: &str) -> Result<BackupSettings> {
++        // Resolve account and path from one snapshot, including for session retries.
++        let (uid, path, fallback, names): (Option<String>, Option<String>, Option<String>, Option<String>) = sqlx::query_as(
++            "WITH target AS (SELECT coalesce(nullif((SELECT streamer_id FROM live_sessions WHERE id=?),''),?) AS sid),
++             selected AS (SELECT CASE WHEN g.id IS NULL THEN p.config ELSE g.config END AS cfg, g.id AS gid, g.name AS group_name
++             FROM target LEFT JOIN bili_upload_group_members m ON m.streamer_id=target.sid
++             LEFT JOIN bili_upload_groups g ON g.id=m.group_id LEFT JOIN bili_streamer_settings p ON p.streamer_id=target.sid)
++             SELECT nullif(json_extract(cfg,'$.backup_account'),''),
++                    nullif(json_extract(cfg,'$.backup_path'),''),
++                    (SELECT nullif(json_extract(d.config,'$.backup_path'),'') FROM bili_upload_groups d
++                     WHERE d.name='@rust-srec/default-accounts/v1'
++                     AND NOT EXISTS (SELECT 1 FROM bili_upload_group_members m WHERE m.group_id=d.id)),
++                    CASE WHEN gid IS NOT NULL THEN
++                      (SELECT json_insert(json_group_array(s.name), '$[#]', selected.group_name)
++                         FROM bili_upload_group_members gm JOIN streamers s ON s.id=gm.streamer_id
++                        WHERE gm.group_id=selected.gid AND s.deleted_at IS NULL)
++                    END
++             FROM selected"
++        ).bind(session).bind(streamer).fetch_one(self.pool()?).await.map_err(db)?;
++        let uid = uid
++            .map(|v| v.parse::<u64>().map_err(|_| invalid("Invalid Baidu UID")))
++            .transpose()?;
++        Ok(BackupSettings {
++            uid,
++            shared_path: names.is_some() || path.is_none(),
++            group_names: names
++                .map(|raw| {
++                    serde_json::from_str(&raw).map_err(|_| invalid("Invalid backup group names"))
++                })
++                .transpose()?
++                .unwrap_or_default(),
++            path: path.or(fallback),
++        })
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[tokio::test]
++    async fn backup_group_overrides_personal_and_restores_it_on_leave() {
++        let pool = srec_sqlite::init_pool_with_size("sqlite::memory:", 1)
++            .await
++            .unwrap();
++        srec_sqlite::run_migrations(&pool).await.unwrap();
++        let profiles =
++            srec_sqlite::repositories::CredentialProfileRepository::new(pool.clone(), pool.clone());
++        let mut service = Biliup::new(
++            Some(pool.clone()),
++            None,
++            Some(std::sync::Arc::new(profiles)),
++        );
++        let dir = tempfile::tempdir().unwrap();
++        service.account_dir = dir.path().to_owned();
++        sqlx::query("INSERT INTO streamers(id,name,url,platform_config_id,state) VALUES('a','test','https://www.huya.com/test','platform-huya','NOT_LIVE')").execute(&pool).await.unwrap();
++        sqlx::query("INSERT INTO streamers(id,name,url,platform_config_id,state) VALUES('b','组员','https://www.huya.com/member','platform-huya','NOT_LIVE'), ('c','其他组','https://www.huya.com/other','platform-huya','NOT_LIVE')").execute(&pool).await.unwrap();
++        let old = service.group_catalog().await.unwrap();
++        let single = service
++            .save_groups(
++                &old,
++                &json!([]),
++                &json!({"a":{"backup_account":"1","backup_path":"/rust-srec/solo/%Y%m%d"}}),
++            )
++            .await
++            .unwrap();
++        assert_eq!(service.resolve_backup("a", "").await.unwrap().uid, Some(1));
++        let grouped = service
++            .save_groups(
++                &single,
++                &json!([{"name":"不会捏蓝","members":["a","b"],"backup_account":"2","backup_path":"/rust-srec/group/{streamer}/%Y%m%d"}]),
++                &json!({}),
++            )
++            .await
++            .unwrap();
++        let selected = service.resolve_backup("a", "").await.unwrap();
++        assert_eq!(selected.uid, Some(2));
++        assert!(selected.group_names.iter().any(|name| name == "组员"));
++        assert!(selected.group_names.iter().any(|name| name == "不会捏蓝"));
++        assert!(!selected.group_names.iter().any(|name| name == "其他组"));
++        assert_eq!(
++            service
++                .resolve_backup("a", "")
++                .await
++                .unwrap()
++                .path
++                .as_deref(),
++            Some("/rust-srec/group/{streamer}/%Y%m%d")
++        );
++        let inherited = service.save_groups(&grouped,&json!([
++           {"name":"@rust-srec/default-accounts/v1","members":[],"backup_path":"/rust-srec/{streamer}/%Y-%m-%d"},
++           {"name":"test","members":["a"]}
++        ]),&json!({})).await.unwrap();
++        let selection = service.resolve_backup("a", "").await.unwrap();
++        assert_eq!(
++            selection.path.as_deref(),
++            Some("/rust-srec/{streamer}/%Y-%m-%d")
++        );
++        assert!(selection.uid.is_none());
++        assert!(!selection.group_names.iter().any(|name| name == "组员"));
++        assert!(
++            service
++                .resolve_backup("b", "")
++                .await
++                .unwrap()
++                .group_names
++                .is_empty()
++        );
++        service
++            .save_groups(&inherited, &json!([]), &json!({}))
++            .await
++            .unwrap();
++        assert_eq!(service.resolve_backup("a", "").await.unwrap().uid, Some(1));
++        assert_eq!(
++            service
++                .resolve_backup("a", "")
++                .await
++                .unwrap()
++                .path
++                .as_deref(),
++            Some("/rust-srec/solo/%Y%m%d")
++        );
++        assert!(service.resolve_backup("b", "").await.unwrap().uid.is_none());
++        sqlx::raw_sql("INSERT INTO bili_submissions VALUES('k',1,'test','2026-12-15','clean','BV1aaaaaaaaa','','{}');
++        INSERT INTO bili_submission_parts VALUES ('k','first','a',10,'done',1),('k','first','b',10,'done',2),('k','second','c',10,'unknown',3);").execute(&pool).await.unwrap();
++        let page = service.recent(0).await.unwrap();
++        assert_eq!(page.as_array().unwrap().len(), 1);
++        assert_eq!(page[0]["sessions"][0]["completed"], 2);
++        assert_eq!(page[0]["sessions"][1]["id"], "second");
++    }
++}
+diff --git a/rust-srec/crates/srec-pipeline/src/biliup/cover.rs b/rust-srec/crates/srec-pipeline/src/biliup/cover.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..19d66f10e1e10a9dd374432f0b8c1d883b4931ac
+--- /dev/null
++++ b/rust-srec/crates/srec-pipeline/src/biliup/cover.rs
+@@ -0,0 +1,170 @@
++use super::{Batch, invalid, text};
++use srec_core::CoreResult as Result;
++use srec_processors::processors::utils::run_command_with_logs;
++use std::path::Path;
++use tokio::{fs, process::Command};
++
++pub(super) struct Cover {
++    pub path: String,
++    _dir: Option<tempfile::TempDir>,
++}
++
++pub(super) async fn generate(b: &Batch<'_>, path: &str, v: &str) -> Result<Option<Cover>> {
++    let c = &b.cfg;
++    match text(c, "cover", "auto") {
++        "none" => return Ok(None),
++        "file" => {
++            let file = text(c, "cover_path", "");
++            if !fs::metadata(file).await.is_ok_and(|m| m.is_file()) {
++                return Err(invalid("Missing cover"));
++            }
++            return Ok(Some(Cover {
++                path: file.into(),
++                _dir: None,
++            }));
++        }
++        "auto" => {}
++        _ => return Err(invalid("Invalid cover mode")),
++    }
++    let tmp = tempfile::tempdir().map_err(|_| invalid("Cannot prepare cover directory"))?;
++    let root = tmp.path();
++    let name = text(c, "group_name", "");
++    let danmu = v == "danmu";
++    let overlay =
++        include_str!("cover.svg").replace("{accent}", if danmu { "#FFC4D6" } else { "#B8EBDD" });
++    for (file, data) in [
++        ("decor.svg", overlay.as_str()),
++        ("name.txt", name),
++        ("day.txt", &b.day),
++        ("label.txt", if danmu { "弹幕版" } else { "清屏版" }),
++        ("replay.txt", "直播回放"),
++    ] {
++        fs::write(root.join(file), data)
++            .await
++            .map_err(|_| invalid("Cannot write cover text"))?;
++    }
++    fs::copy(
++        text(c, "font", "/app/config/fonts/MiSans-Bold.ttf"),
++        root.join("font.ttf"),
++    )
++    .await
++    .map_err(|_| invalid("Set a readable cover font"))?;
++    let video = fs::canonicalize(Path::new(path))
++        .await
++        .map_err(|_| invalid("Missing source video"))?;
++    let mut probe = Command::new(text(c, "ffprobe", "ffprobe"));
++    probe
++        .args([
++            "-v",
++            "error",
++            "-select_streams",
++            "v:0",
++            "-show_entries",
++            "stream=width,height",
++            "-of",
++            "csv=s=x:p=0",
++        ])
++        .arg(&video);
++    let info = run_command_with_logs(&mut probe, None).await?;
++    let (w, h) = info
++        .logs
++        .iter()
++        .find_map(|l| {
++            let (w, h) = l.message.trim().split_once('x')?;
++            Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?))
++        })
++        .filter(|(w, h)| *w >= 64 && *h >= 64)
++        .ok_or_else(|| invalid("Cannot determine cover dimensions"))?;
++    let scale = (w as f64 / 1920.).min(h as f64 / 1080.);
++    let px = |n: f64| (n * scale).round().max(1.) as u32;
++    let size = px((1576. / name.chars().count().max(1) as f64).clamp(32., 270.));
++    let mut graph = format!(
++        "[0:v]format=rgba,drawbox=x=0:y=0:w=iw:h=ih:color=black@0.27:t=fill[bg];[1:v]scale={}:{}:flags=lanczos[decor];[bg][decor]overlay=x=(W-w)/2:y=(H-h)/2:format=rgb",
++        px(1920.),
++        px(1080.)
++    );
++    for (key, point, x, y, color, border) in [
++        (
++            "replay",
++            px(112.),
++            format!("(w-{})/2+{}", px(1920.), px(196.)),
++            150.,
++            "white",
++            px(6.),
++        ),
++        (
++            "day",
++            px(98.4),
++            format!("(w-text_w)/2-{}", px(196.8)),
++            757.,
++            "white",
++            0,
++        ),
++        (
++            "label",
++            px(98.4),
++            format!("(w-text_w)/2+{}", px(321.6)),
++            757.,
++            "0x24405A",
++            0,
++        ),
++        ("name", size, "(w-text_w)/2".into(), 445., "white", px(10.)),
++    ] {
++        graph += &format!(
++            ",drawtext=fontfile=font.ttf:textfile={key}.txt:fontsize={point}:fontcolor={color}:borderw={border}:bordercolor=0x19151F:x={x}:y=(h-text_h)/2+{}:expansion=none",
++            ((y - 540.) * scale).round()
++        );
++    }
++    graph += "[out]";
++    let file = root.join("cover.jpg");
++    for seek in ["5", "0"] {
++        let mut cmd = Command::new(text(c, "ffmpeg", "ffmpeg"));
++        cmd.current_dir(root)
++            .args([
++                "-hide_banner",
++                "-loglevel",
++                "error",
++                "-y",
++                "-filter_complex_threads",
++                "1",
++                "-ss",
++                seek,
++                "-i",
++            ])
++            .arg(&video)
++            .args([
++                "-i",
++                "decor.svg",
++                "-filter_complex",
++                &graph,
++                "-map",
++                "[out]",
++                "-frames:v",
++                "1",
++                "-threads",
++                "1",
++                "-q:v",
++                "2",
++                "-pix_fmt",
++                "yuvj420p",
++                "-update",
++                "1",
++                "cover.jpg",
++            ]);
++        if run_command_with_logs(&mut cmd, None)
++            .await?
++            .status
++            .success()
++            && fs::metadata(&file).await.is_ok_and(|m| m.len() > 0)
++        {
++            b.ctx.info(format!("[bili-upload] 生成封面：{} (截帧={seek}s, 原始尺寸={w}x{h}, 版本={}, 主播={name}, 字号={size}, 胶囊字号={})",file.display(),if danmu{"弹幕版"}else{"清屏版"},px(98.4)));
++            return Ok(Some(Cover {
++                path: file.to_string_lossy().into_owned(),
++                _dir: Some(tmp),
++            }));
++        }
++    }
++    Err(invalid(
++        "Cover generation failed. Check FFmpeg drawtext and librsvg support.",
++    ))
++}
+diff --git a/rust-srec/crates/srec-pipeline/src/biliup/cover.svg b/rust-srec/crates/srec-pipeline/src/biliup/cover.svg
+new file mode 100644
+index 0000000000000000000000000000000000000000..ec1d426141cdc6e30130afdb0859b0e37cd181ec
+--- /dev/null
++++ b/rust-srec/crates/srec-pipeline/src/biliup/cover.svg
+@@ -0,0 +1,18 @@
++<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">
++<defs>
++ <clipPath id="capsule"><rect x="441.6" y="667.009375" width="1036.8" height="179.8875" rx="89.94375"/></clipPath>
++ <filter id="shadow" x="-15%" y="-100%" width="130%" height="300%" color-interpolation-filters="sRGB">
++  <feGaussianBlur in="SourceAlpha" stdDeviation="27.675"/>
++  <feOffset dy="18.45"/>
++  <feComponentTransfer><feFuncA type="linear" slope="0.3"/></feComponentTransfer>
++  <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
++ </filter>
++</defs>
++<circle cx="118" cy="150" r="32" fill="#FF2D3B"/>
++<g filter="url(#shadow)">
++ <g clip-path="url(#capsule)">
++  <rect x="441.6" y="667.009375" width="643.2" height="179.8875" fill="#20232B" fill-opacity="0.75"/>
++  <rect x="1084.8" y="667.009375" width="393.6" height="179.8875" fill="{accent}"/>
++ </g>
++</g>
++</svg>
+diff --git a/rust-srec/crates/srec-pipeline/src/biliup/groups.rs b/rust-srec/crates/srec-pipeline/src/biliup/groups.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..77ea4faeb7701325e58fcf9ae8dc5e07cca8ef74
+--- /dev/null
++++ b/rust-srec/crates/srec-pipeline/src/biliup/groups.rs
+@@ -0,0 +1,262 @@
++use std::collections::BTreeSet;
++
++use serde_json::{Value as V, json};
++use sqlx::{Row, SqliteConnection};
++use srec_core::CoreResult as Result;
++
++use super::{Biliup, db, invalid, resolve, text};
++
++async fn rows(conn: &mut SqliteConnection) -> Result<Vec<V>> {
++    let records = sqlx::query(
++        "SELECT id,name,config,(SELECT json_group_array(streamer_id ORDER BY streamer_id)
++          FROM bili_upload_group_members m WHERE m.group_id=g.id) AS members
++          FROM bili_upload_groups g ORDER BY name,id",
++    )
++    .fetch_all(conn)
++    .await
++    .map_err(db)?;
++    records
++        .into_iter()
++        .map(|r| {
++            let mut g: V = serde_json::from_str(r.get("config"))
++                .map_err(|_| invalid("Invalid group settings"))?;
++            if let Some(o) = g.as_object_mut() {
++                o.remove("cookie_path");
++            }
++            g["group_id"] = json!(r.get::<String, _>("id"));
++            g["name"] = json!(r.get::<String, _>("name"));
++            g["members"] = serde_json::from_str(r.get("members"))
++                .map_err(|_| invalid("Invalid group members"))?;
++            Ok(g)
++        })
++        .collect()
++}
++
++async fn streamer_settings(conn: &mut SqliteConnection) -> Result<V> {
++    let rows:Vec<(String,String)>=sqlx::query_as("SELECT a.streamer_id,a.config FROM bili_streamer_settings a JOIN streamers s ON s.id=a.streamer_id WHERE s.deleted_at IS NULL").fetch_all(conn).await.map_err(db)?;
++    let mut out = json!({});
++    for (id, config) in rows {
++        out[id] =
++            serde_json::from_str(&config).map_err(|_| invalid("Invalid streamer settings"))?;
++    }
++    Ok(out)
++}
++
++fn posting_settings(group: &V, known: impl Fn(&str) -> bool) -> Result<V> {
++    if !group.is_object() {
++        return Err(invalid("Expected posting settings"));
++    }
++    let path = text(group, "backup_path", "");
++    if !path.is_empty() {
++        srec_processors::baidupcs::validate_backup_path(path)?;
++    }
++    let backup = text(group, "backup_account", "");
++    if !backup.is_empty()
++        && !backup
++            .parse::<u64>()
++            .is_ok_and(|id| id > 0 && id.to_string() == backup)
++    {
++        return Err(invalid("Invalid Baidu Netdisk UID"));
++    }
++    let uid = text(group, "account", "");
++    if group.get("cookie_path").is_some() || (!uid.is_empty() && !known(uid)) {
++        return Err(invalid("Choose a stored Bilibili account"));
++    }
++    for key in [
++        "name",
++        "account",
++        "backup_account",
++        "backup_path",
++        "tag",
++        "title_template",
++        "watermark",
++        "no_disturbance",
++    ] {
++        if !group[key].is_null() && !group[key].is_string() {
++            return Err(invalid("Expected text in group settings"));
++        }
++    }
++    if (!group["tid"].is_null() && super::positive(group, "tid").is_none())
++        || (!group["season_id"].is_null() && group["season_id"].as_i64().is_none_or(|i| i < 0))
++        || (!group["unresolved"].is_null()
++            && group["unresolved"]
++                .as_array()
++                .is_none_or(|a| a.iter().any(|v| !v.is_string())))
++    {
++        return Err(invalid("Invalid category, collection or unmatched names"));
++    }
++    let mut cfg = json!({});
++    for k in [
++        "account",
++        "backup_account",
++        "backup_path",
++        "season_id",
++        "tid",
++        "tag",
++        "title_template",
++        "watermark",
++        "no_disturbance",
++        "unresolved",
++    ] {
++        if !group[k].is_null() {
++            cfg[k] = group[k].clone();
++        }
++    }
++    for k in ["watermark", "no_disturbance"] {
++        if !matches!(text(&cfg, k, "inherit"), "inherit" | "on" | "off") {
++            return Err(invalid("Invalid group flag"));
++        }
++    }
++    Ok(cfg)
++}
++
++impl Biliup {
++    pub async fn group_catalog(&self) -> Result<V> {
++        let mut tx = self.pool()?.begin().await.map_err(db)?;
++        let groups = rows(&mut tx).await?;
++        let bindings = streamer_settings(&mut tx).await?;
++        let streamers: Vec<(String, String, String)> = sqlx::query_as(
++            "SELECT id,name,url FROM streamers WHERE deleted_at IS NULL ORDER BY name,id",
++        )
++        .fetch_all(&mut *tx)
++        .await
++        .map_err(db)?;
++        tx.commit().await.map_err(db)?;
++        let streamers = streamers
++            .into_iter()
++            .map(|(id, name, url)| json!({"id":id,"name":name,"url":url.split(['?','#']).next()}))
++            .collect::<Vec<_>>();
++        Ok(json!({"groups":groups,"bindings":bindings,"streamers":streamers}))
++    }
++
++    pub async fn save_groups(&self, previous: &V, next: &V, bindings: &V) -> Result<V> {
++        let stored = self.stored().await?;
++        let groups = next.as_array().ok_or_else(|| invalid("Expected groups"))?;
++        let mut tx = self.pool()?.begin().await.map_err(db)?;
++        let current = rows(&mut tx).await?;
++        if json!(current) != previous["groups"]
++            || streamer_settings(&mut tx).await? != previous["bindings"]
++        {
++            return Err(invalid("Groups changed. Reload before saving."));
++        }
++        let mut names = BTreeSet::new();
++        let mut members = BTreeSet::new();
++        let mut ids = BTreeSet::new();
++        sqlx::query("DELETE FROM bili_upload_groups")
++            .execute(&mut *tx)
++            .await
++            .map_err(db)?;
++        for group in groups {
++            let name = text(group, "name", "");
++            let mut id = text(group, "group_id", "").to_owned();
++            if id.is_empty() {
++                id = uuid::Uuid::new_v4().to_string();
++            } else if !current.iter().any(|g| g["group_id"] == id) {
++                return Err(invalid("Unknown group"));
++            }
++            if name.is_empty() || !names.insert(name) || !ids.insert(id.clone()) {
++                return Err(invalid("Empty or duplicate group"));
++            }
++            let cfg = posting_settings(group, |uid| stored.contains_key(uid))?;
++            sqlx::query("INSERT INTO bili_upload_groups(id,name,config) VALUES(?,?,?)")
++                .bind(&id)
++                .bind(name)
++                .bind(cfg.to_string())
++                .execute(&mut *tx)
++                .await
++                .map_err(db)?;
++            for member in group["members"]
++                .as_array()
++                .ok_or_else(|| invalid("Missing member list"))?
++            {
++                let sid = member
++                    .as_str()
++                    .ok_or_else(|| invalid("Invalid streamer ID"))?;
++                if !members.insert(sid) {
++                    return Err(invalid("A streamer may only belong to one group"));
++                }
++                let row=sqlx::query("INSERT INTO bili_upload_group_members(group_id,streamer_id) SELECT ?,id FROM streamers WHERE id=? AND deleted_at IS NULL")
++                .bind(&id).bind(sid).execute(&mut *tx).await.map_err(db)?;
++                if row.rows_affected() != 1 {
++                    return Err(invalid("Streamer no longer exists"));
++                }
++            }
++        }
++        for (sid, choice) in bindings
++            .as_object()
++            .ok_or_else(|| invalid("Expected account changes"))?
++        {
++            if members.contains(sid.as_str()) {
++                return Err(invalid("Edit posting settings in the group"));
++            }
++            let mut cfg = posting_settings(choice, |uid| stored.contains_key(uid))?;
++            if let Some(obj) = cfg.as_object_mut() {
++                obj.remove("unresolved");
++                obj.retain(|_, v| !matches!(v.as_str(), Some("" | "inherit")));
++            }
++            sqlx::query("DELETE FROM bili_streamer_settings WHERE streamer_id=?")
++                .bind(sid)
++                .execute(&mut *tx)
++                .await
++                .map_err(db)?;
++            if cfg != json!({}) {
++                let changed=sqlx::query("INSERT INTO bili_streamer_settings(streamer_id,config) SELECT id,? FROM streamers WHERE id=? AND deleted_at IS NULL").bind(cfg.to_string()).bind(sid).execute(&mut *tx).await.map_err(db)?;
++                if changed.rows_affected() != 1 {
++                    return Err(invalid("Streamer no longer exists"));
++                }
++            }
++        }
++        tx.commit().await.map_err(db)?;
++        self.group_catalog().await
++    }
++
++    pub(super) async fn resolve_group(&self, mut raw: V, sid: &str, name: &str) -> Result<V> {
++        let obj = raw
++            .as_object_mut()
++            .ok_or_else(|| invalid("Invalid Bilibili preset"))?;
++        obj.remove("account");
++        obj.remove("cookie_path");
++        obj.remove("group_key");
++        obj.remove("bili_preset_id");
++        let mut tx = self.pool()?.begin().await.map_err(db)?;
++        let personal:Option<String>=sqlx::query_scalar(
++            "SELECT a.config FROM streamers s LEFT JOIN bili_streamer_settings a ON a.streamer_id=s.id WHERE s.id=? AND s.deleted_at IS NULL"
++        ).bind(sid).fetch_optional(&mut *tx).await.map_err(db)?.ok_or_else(||invalid("Recording streamer no longer available"))?;
++        let found=sqlx::query(
++            "SELECT g.id,g.name,g.config,
++             (SELECT json_group_array(s.name ORDER BY s.id) FROM bili_upload_group_members m JOIN streamers s ON s.id=m.streamer_id WHERE m.group_id=g.id) AS tags
++             FROM bili_upload_group_members member JOIN bili_upload_groups g ON g.id=member.group_id
++             WHERE member.streamer_id=?"
++        ).bind(sid).fetch_optional(&mut *tx).await.map_err(db)?;
++        raw["groups"] = json!([]);
++        raw["streamer_key"] = json!(sid);
++        if let Some(row) = found {
++            tx.commit().await.map_err(db)?;
++            let mut group: V = serde_json::from_str(row.get("config"))
++                .map_err(|_| invalid("Invalid group settings"))?;
++            group["name"] = json!(row.get::<String, _>("name"));
++            group["members"] = json!([name]);
++            raw["groups"] = json!([group]);
++            let mut cfg = resolve(raw, name)?;
++            let tags: Vec<String> = serde_json::from_str(row.get("tags"))
++                .map_err(|_| invalid("Invalid member names"))?;
++            cfg["streamer_tags"] = json!(tags.join(","));
++            cfg["group_key"] = json!(row.get::<String, _>("id"));
++            return Ok(cfg);
++        }
++        let pending:i64=sqlx::query_scalar("SELECT count(*) FROM bili_upload_groups g,json_each(g.config,'$.unresolved') u WHERE u.value=?")
++            .bind(name).fetch_one(&mut *tx).await.map_err(db)?;
++        if pending > 0 {
++            return Err(invalid(
++                "Resolve the missing streamer in Bilibili groups before uploading",
++            ));
++        }
++        tx.commit().await.map_err(db)?;
++        if let Some(config) = personal {
++            let settings =
++                serde_json::from_str(&config).map_err(|_| invalid("Invalid streamer settings"))?;
++            super::apply_settings(&mut raw, &settings);
++        }
++        resolve(raw, name)
++    }
++}
+diff --git a/rust-srec/crates/srec-pipeline/src/biliup/progress.rs b/rust-srec/crates/srec-pipeline/src/biliup/progress.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..5c8efbfa3b6b0bd3adf2d2d35e6de1c538712f9c
+--- /dev/null
++++ b/rust-srec/crates/srec-pipeline/src/biliup/progress.rs
+@@ -0,0 +1,309 @@
++#[cfg(target_os = "linux")]
++use std::time::{Duration, Instant};
++
++#[cfg(target_os = "linux")]
++use regex::Regex;
++use srec_core::domain::processor::{
++    JobPhase, JobProgressSnapshot, ProgressKind, progress_file_name,
++};
++use srec_processors::ProcessorContext;
++#[cfg(target_os = "linux")]
++use srec_processors::processors::utils::{parse_size_to_bytes, parse_speed_to_bytes_per_sec};
++use tokio::process::Command;
++
++use super::{Result, invalid};
++
++#[derive(Default)]
++pub(super) struct Totals {
++    pub files: u64,
++    pub finished: u64,
++    pub bytes: u64,
++    pub confirmed: u64,
++    pub current: u64,
++}
++
++impl Totals {
++    pub fn report(
++        &self,
++        ctx: &ProcessorContext,
++        path: &str,
++        done: u64,
++        speed: Option<f64>,
++        phase: Option<JobPhase>,
++    ) {
++        let mut s = JobProgressSnapshot::new(ProgressKind::Biliup);
++        let bytes = self
++            .confirmed
++            .saturating_add(done.min(self.current))
++            .min(self.bytes);
++        s.files_done = Some(self.finished);
++        s.files_total = Some(self.files);
++        s.current_file = progress_file_name(path);
++        s.phase = phase;
++        if self.bytes > 0 {
++            s.bytes_done = Some(bytes);
++            s.bytes_total = Some(self.bytes);
++            let cap = if self.finished == self.files {
++                100.0
++            } else {
++                99.9
++            };
++            s.percent = Some((bytes as f64 * 100.0 / self.bytes as f64).min(cap) as f32);
++            s.speed_bytes_per_sec = speed;
++            s.eta_secs = speed
++                .filter(|v| *v > 0.0)
++                .map(|v| (self.bytes - bytes) as f64 / v);
++        }
++        ctx.progress.report(s);
++    }
++}
++
++pub(super) async fn run(
++    cmd: &mut Command,
++    ctx: &ProcessorContext,
++    path: &str,
++    total: &Totals,
++) -> Result<(std::process::ExitStatus, String)> {
++    #[cfg(target_os = "linux")]
++    match terminal::open() {
++        Ok((master, slave)) => {
++            return terminal::execute(cmd, ctx, path, total, master, slave).await;
++        }
++        Err(_) => ctx.warn("[bili-upload] 无法打开 PTY，当前文件仅显示阶段进度"),
++    }
++    #[cfg(not(target_os = "linux"))]
++    let _ = (ctx, path, total);
++    let output = srec_processors::processors::utils::run_private_command(cmd)
++        .await
++        .map_err(|_| invalid("Unable to run biliup"))?;
++    Ok((
++        output.status,
++        output
++            .logs
++            .into_iter()
++            .map(|l| l.message)
++            .collect::<Vec<_>>()
++            .join("\n"),
++    ))
++}
++
++#[cfg(target_os = "linux")]
++mod terminal {
++    use super::*;
++    use nix::{
++        fcntl::{FcntlArg, FdFlag, OFlag, fcntl},
++        pty::{Winsize, openpty},
++    };
++    use std::{
++        fs::File,
++        io::{self, Read},
++        os::fd::OwnedFd,
++        process::Stdio,
++    };
++    use tokio::io::{AsyncReadExt, unix::AsyncFd};
++
++    pub(super) fn open() -> io::Result<(AsyncFd<File>, OwnedFd)> {
++        let size = Winsize {
++            ws_row: 24,
++            ws_col: 160,
++            ws_xpixel: 0,
++            ws_ypixel: 0,
++        };
++        let pair = openpty(Some(&size), None)?;
++        for fd in [&pair.master, &pair.slave] {
++            fcntl(fd, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC))?;
++        }
++        fcntl(&pair.master, FcntlArg::F_SETFL(OFlag::O_NONBLOCK))?;
++        // SAFETY: File owns the master for the lifetime of AsyncFd. Only shared reads access it.
++        let master = unsafe { AsyncFd::register(File::from(pair.master)) }?;
++        Ok((master, pair.slave))
++    }
++
++    async fn read(master: &AsyncFd<File>, buf: &mut [u8]) -> io::Result<usize> {
++        loop {
++            let mut ready = master.readable().await?;
++            match ready.try_io(|inner| inner.get_ref().read(buf)) {
++                Err(_) => continue,
++                // Linux PTYs return EIO when the last slave closes.
++                Ok(Err(e)) if e.raw_os_error() == Some(nix::libc::EIO) => return Ok(0),
++                Ok(result) => return result,
++            }
++        }
++    }
++
++    struct Parser {
++        ansi: Regex,
++        completed: Regex,
++        bar: Regex,
++        last_report: Option<Instant>,
++        last_log: Option<Instant>,
++        last_bytes: u64,
++        finalizing: bool,
++    }
++
++    impl Parser {
++        fn new() -> Result<Self> {
++            let pattern =
++                |p| Regex::new(p).map_err(|_| invalid("Invalid upload progress expression"));
++            Ok(Self {
++                completed: pattern(r" => cost ([0-9.]+)s, ([0-9.]+) MB/s")?,
++                ansi: pattern(r"\x1b\[[0-?]*[ -/]*[@-~]")?,
++                bar: pattern(
++                    r"(\d+(?:\.\d+)?\s*[KMGT]?i?B)\s*/\s*\d+(?:\.\d+)?\s*[KMGT]?i?B\s*\((\d+(?:\.\d+)?\s*[KMGT]?i?B/s),",
++                )?,
++                last_report: None,
++                last_log: None,
++                last_bytes: 0,
++                finalizing: false,
++            })
++        }
++
++        fn line(
++            &mut self,
++            line: &[u8],
++            ctx: &ProcessorContext,
++            path: &str,
++            total: &Totals,
++            log: &mut String,
++        ) {
++            let input = String::from_utf8_lossy(line);
++            let clean = self.ansi.replace_all(&input, "");
++            let line = clean.trim();
++            if line.is_empty() {
++                return;
++            }
++            if let Some(c) = self.bar.captures(line) {
++                if self.finalizing
++                    || self
++                        .last_report
++                        .is_some_and(|i| i.elapsed() < Duration::from_secs(1))
++                {
++                    return;
++                }
++                let Some(done) = parse_size_to_bytes(&c[1]) else {
++                    return;
++                };
++                let speed = parse_speed_to_bytes_per_sec(&c[2]);
++                self.last_bytes = done.min(total.current).max(self.last_bytes);
++                self.last_report = Some(Instant::now());
++                total.report(ctx, path, self.last_bytes, speed, None);
++                if self
++                    .last_log
++                    .is_none_or(|i| i.elapsed() >= Duration::from_secs(15))
++                {
++                    self.last_log = self.last_report;
++                    ctx.info(format!(
++                        "[bili-upload] 上传中 · {:.2} / {:.2} MiB · {:.2} MiB/s",
++                        self.last_bytes as f64 / 1048576.,
++                        total.current as f64 / 1048576.,
++                        speed.unwrap_or_default() / 1048576.
++                    ));
++                }
++                return;
++            }
++            if !self.finalizing && line.contains("Upload completed:") {
++                self.finalizing = true;
++                total.report(ctx, path, total.current, None, Some(JobPhase::Finalizing));
++                if let Some(stats) = self.completed.captures(line) {
++                    ctx.info(format!(
++                        "[bili-upload] Upload completed: {} => cost {}s, {} MB/s.",
++                        progress_file_name(path).unwrap_or_default(),
++                        &stats[1],
++                        &stats[2]
++                    ));
++                }
++                ctx.info("[bili-upload] 文件传输完成，等待 B 站确认稿件");
++            }
++            for event in [
++                "检测到限流，成功获取上传锁，将进行重试",
++                "检测到其他进程正在处理限流，本进程退出",
++                "All files uploaded successfully, checkpoint removed",
++                "Failed to save checkpoint",
++                "Connection refused",
++                "failed to lookup address",
++                "dns error",
++            ] {
++                if line.contains(event) {
++                    ctx.info(format!("[bili-upload] {event}"));
++                    break;
++                }
++            }
++            // Responses may contain credentials. Only use this bounded tail for result checks.
++            log.push_str(line);
++            log.push('\n');
++            if log.len() > 262144 {
++                let split = log.ceil_char_boundary(log.len() - 131072);
++                log.drain(..split);
++            }
++        }
++    }
++
++    pub(super) async fn execute(
++        cmd: &mut Command,
++        ctx: &ProcessorContext,
++        path: &str,
++        total: &Totals,
++        master: AsyncFd<File>,
++        slave: OwnedFd,
++    ) -> Result<(std::process::ExitStatus, String)> {
++        let mut parser = Parser::new()?;
++        cmd.kill_on_drop(true)
++            .stdin(Stdio::null())
++            .stdout(Stdio::piped())
++            .stderr(Stdio::from(slave))
++            .env("TERM", "xterm-256color");
++        let spawned = cmd.spawn();
++        // Command retains its own slave handle across spawn. Release it for EOF.
++        cmd.stderr(Stdio::null());
++        let mut child = spawned.map_err(|_| invalid("Unable to run biliup"))?;
++        let mut stdout = child
++            .stdout
++            .take()
++            .ok_or_else(|| invalid("Missing biliup stdout"))?;
++        let mut log = String::new();
++        let mut pending = [Vec::new(), Vec::new()];
++        let mut closed = [false, false];
++        let mut out = [0u8; 8192];
++        let mut err = [0u8; 8192];
++        let status = {
++            let drain = async {
++                while !closed.iter().all(|v| *v) {
++                    let (which, n, buf) = tokio::select! {
++                        n=stdout.read(&mut out),if !closed[0]=>(0,n,&out),
++                        n=read(&master,&mut err),if !closed[1]=>(1,n,&err),
++                    };
++                    let n = n.map_err(|_| invalid("Cannot read biliup output"))?;
++                    let line = &mut pending[which];
++                    for &byte in &buf[..n] {
++                        if matches!(byte, b'\r' | b'\n') {
++                            parser.line(line, ctx, path, total, &mut log);
++                            line.clear();
++                        } else if line.len() < 65536 {
++                            line.push(byte);
++                        }
++                    }
++                    if n == 0 {
++                        parser.line(line, ctx, path, total, &mut log);
++                        closed[which] = true;
++                    }
++                }
++                Ok::<_, srec_core::CoreError>(())
++            };
++            tokio::pin!(drain);
++            let wait = async {
++                tokio::select!{
++                result=&mut drain=>{result?;child.wait().await},
++                status=child.wait()=>{
++                    tokio::time::timeout(Duration::from_secs(3),&mut drain).await.map_err(|_|invalid("biliup output did not close"))??;
++                    status
++                }
++            }.map_err(|_|invalid("Cannot wait for biliup"))
++            };
++            tokio::select! {
++                _=ctx.cancellation_token.cancelled()=>return Err(invalid("Bilibili upload cancelled")),
++                status=wait=>status?,
++            }
++        };
++        Ok((status, log))
++    }
++}
+diff --git a/rust-srec/crates/srec-pipeline/src/biliup/season.rs b/rust-srec/crates/srec-pipeline/src/biliup/season.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..bea9df6fc2cd2b638c77310be6421c6253ffc47e
+--- /dev/null
++++ b/rust-srec/crates/srec-pipeline/src/biliup/season.rs
+@@ -0,0 +1,409 @@
++use jiff::civil::Date;
++use regex::Regex;
++use reqwest::header::{COOKIE, HeaderMap, HeaderValue};
++use serde_json::{Value as V, json};
++use srec_core::{CoreResult as Result, domain::proxy::ProxyTarget};
++use std::{collections::BTreeSet, time::Duration};
++
++use super::{invalid, positive, text};
++const MEMBER: &str = "https://member.bilibili.com";
++const API: &str = "https://api.bilibili.com";
++pub(super) struct Client {
++    http: reqwest::Client,
++    csrf: String,
++    token: String,
++    pub(super) log: Option<srec_processors::JobLogSink>,
++}
++fn id(v: &V) -> Result<i64> {
++    positive(v, "id").ok_or_else(|| invalid("Invalid Bilibili ID"))
++}
++fn sections(v: &V) -> &[V] {
++    v["sections"]["sections"]
++        .as_array()
++        .map(Vec::as_slice)
++        .unwrap_or_default()
++}
++fn sorts(items: &[V]) -> Result<V> {
++    Ok(V::Array(
++        items
++            .iter()
++            .enumerate()
++            .map(|(i, x)| Ok(json!({"id":id(x)?,"sort":i+1})))
++            .collect::<Result<_>>()?,
++    ))
++}
++fn label(day: Date) -> String {
++    match day.month() {
++        11 | 12 => "11-12月".into(),
++        9 | 10 => "9-10月".into(),
++        m => format!("{m}月"),
++    }
++}
++
++impl Client {
++    fn info(&self, message: String) {
++        if let Some(log) = &self.log {
++            log.try_send(srec_core::domain::processor::JobLogEntry::info(format!(
++                "[bili-upload] {message}"
++            )));
++        }
++    }
++    pub(super) fn from_login(login: &V, proxy: &ProxyTarget) -> Result<Self> {
++        let mut cookies = vec![];
++        let mut csrf = String::new();
++        for c in login["cookie_info"]["cookies"]
++            .as_array()
++            .ok_or_else(|| invalid("Expected biliup cookies JSON"))?
++        {
++            let k = text(c, "name", "");
++            let value = text(c, "value", "");
++            if k == "bili_jct" {
++                csrf = value.into();
++            }
++            cookies.push(format!("{k}={value}"));
++        }
++        if csrf.is_empty() {
++            return Err(invalid("Account file has no bili_jct"));
++        }
++        let mut headers = HeaderMap::new();
++        let mut cookie =
++            HeaderValue::from_str(&cookies.join("; ")).map_err(|_| invalid("Invalid cookie"))?;
++        cookie.set_sensitive(true);
++        headers.insert(COOKIE, cookie);
++        let builder = reqwest::Client::builder()
++            .timeout(Duration::from_secs(30))
++            .redirect(reqwest::redirect::Policy::none())
++            .user_agent("Mozilla/5.0")
++            .default_headers(headers);
++        let builder = match proxy {
++            ProxyTarget::Direct => builder.no_proxy(),
++            ProxyTarget::Explicit(p) => {
++                builder.proxy(p.reqwest_proxy().map_err(|_| invalid("Invalid proxy"))?)
++            }
++            ProxyTarget::System => builder,
++        };
++        Ok(Self {
++            http: builder
++                .build()
++                .map_err(|_| invalid("Cannot initialise Bilibili HTTP client"))?,
++            csrf,
++            log: None,
++            token: text(&login["token_info"], "access_token", "").into(),
++        })
++    }
++    async fn request(&self, req: reqwest::RequestBuilder) -> Result<V> {
++        let data: V = req
++            .header("Referer", "https://member.bilibili.com/")
++            .send()
++            .await
++            .map_err(|_| invalid("Bilibili connection failed"))?
++            .json()
++            .await
++            .map_err(|_| invalid("Invalid response from Bilibili"))?;
++        Ok(data)
++    }
++    async fn get(&self, host: &str, path: &str, q: V) -> Result<V> {
++        let mut r = self
++            .request(self.http.get(format!("{host}{path}")).query(&q))
++            .await?;
++        if r["code"] != 0 || r["data"].is_null() {
++            return Err(invalid(format!("Bilibili {path} code {}", r["code"])));
++        }
++        Ok(r["data"].take())
++    }
++    async fn post(&self, path: &str, mut data: V, form: bool) -> Result<V> {
++        data["csrf"] = json!(self.csrf);
++        for attempt in 0..=3 {
++            if attempt > 0 {
++                self.info(format!("合集编辑过于频繁，等待{}秒后重试", attempt * 15));
++            }
++            tokio::time::sleep(Duration::from_secs(if attempt == 0 {
++                3
++            } else {
++                attempt * 15
++            }))
++            .await;
++            let req = self
++                .http
++                .post(format!("{MEMBER}/x2/creative/web/season/{path}"));
++            let mut r = self
++                .request(if form {
++                    req.form(&data)
++                } else {
++                    req.query(&[("csrf", &self.csrf)]).json(&data)
++                })
++                .await?;
++            match r["code"].as_i64() {
++                Some(0) => return Ok(r["data"].take()),
++                Some(20111 | 256000) => continue,
++                _ => {
++                    return Err(invalid(format!(
++                        "Bilibili collection {path} code {}",
++                        r["code"]
++                    )));
++                }
++            }
++        }
++        Err(invalid("Collection rate limit"))
++    }
++    pub(super) async fn identity(&self) -> Result<(i64, String)> {
++        let nav = self.get(API, "/x/web-interface/nav", json!({})).await?;
++        if nav["isLogin"] != true {
++            return Err(invalid("Bilibili login expired"));
++        }
++        Ok((
++            positive(&nav, "mid").ok_or_else(|| invalid("Missing UID"))?,
++            text(&nav, "uname", "").into(),
++        ))
++    }
++    pub(super) async fn owner(&self, bv: &str) -> Result<i64> {
++        let v = self
++            .get(API, "/x/web-interface/view", json!({"bvid":bv}))
++            .await?;
++        positive(&v["owner"], "mid").ok_or_else(|| invalid("Cannot verify BVID owner"))
++    }
++    async fn episode(&self, bv: &str) -> Result<V> {
++        let (v, cid) = match self
++            .get(API, "/x/web-interface/view", json!({"bvid":bv}))
++            .await
++        {
++            Ok(v) if positive(&v["pages"][0], "cid").is_some() => {
++                let cid = v["pages"][0]["cid"].clone();
++                (v, cid)
++            }
++            _ if !self.token.is_empty() => {
++                let mut view = self
++                    .get(
++                        MEMBER,
++                        "/x/client/archive/view",
++                        json!({"bvid":bv,"access_key":self.token}),
++                    )
++                    .await?;
++                (view["archive"].take(), view["videos"][0]["cid"].clone())
++            }
++            _ => return Err(invalid("No CID yet. Retry collection after publication")),
++        };
++        if positive(&v, "aid").is_none() || cid.as_i64().unwrap_or_default() <= 0 {
++            return Err(invalid("Invalid AID or CID"));
++        }
++        Ok(
++            json!({"aid":v["aid"],"cid":cid,"title":v["title"],"charging_pay":v["charging_pay"].as_i64().unwrap_or_default()}),
++        )
++    }
++    async fn list(&self) -> Result<Vec<V>> {
++        let mut all = vec![];
++        for page in 1..=100 {
++            let mut d = self
++                .get(
++                    MEMBER,
++                    "/x2/creative/web/seasons",
++                    json!({"pn":page,"ps":50,"draft":1}),
++                )
++                .await?;
++            let total = d["total"].as_u64();
++            let items = d["seasons"]
++                .as_array_mut()
++                .ok_or_else(|| invalid("Incomplete collection listing"))?;
++            if items.is_empty() {
++                return Ok(all);
++            }
++            all.append(items);
++            if total.is_some_and(|n| n <= all.len() as u64) {
++                return Ok(all);
++            }
++        }
++        Err(invalid("Too many collections"))
++    }
++    async fn detail(&self, sid: i64) -> Result<Vec<V>> {
++        let mut d = self
++            .get(MEMBER, "/x2/creative/web/season/section", json!({"id":sid}))
++            .await?;
++        let eps = d["episodes"]
++            .as_array_mut()
++            .map(std::mem::take)
++            .unwrap_or_default();
++        if id(&d["section"])? != sid || d["section"]["epCount"].as_u64() != Some(eps.len() as u64) {
++            return Err(invalid("Incomplete episode list"));
++        }
++        Ok(eps)
++    }
++    async fn annual(&self, base: i64, day: Date) -> Result<V> {
++        let mut entries = self.list().await?;
++        let source = entries
++            .iter()
++            .find(|x| x["season"]["id"] == base)
++            .ok_or_else(|| invalid("Base collection not found"))?;
++        let meta = &source["season"];
++        let title = text(meta, "title", "");
++        let pattern = Regex::new(r"（[0-9]{4}年）$").map_err(|_| invalid("Year pattern"))?;
++        let root = pattern.replace(title, "");
++        let wanted = format!("{root}（{}年）", day.year());
++        let base_title = format!(
++            "{root}（{}年）",
++            jiff::Timestamp::now()
++                .in_tz("Asia/Shanghai")
++                .map_err(|_| invalid("Time zone"))?
++                .year()
++        );
++        if title == root {
++            if entries.iter().any(|e| e["season"]["title"] == base_title) {
++                return Err(invalid("Ambiguous base collection"));
++            }
++            self.post("edit",json!({"season":{"id":base,"title":base_title,"cover":meta["cover"],"desc":meta["desc"],"isEnd":meta["isEnd"]},"sorts":sorts(sections(source))?}),false).await?;
++        }
++        if !(title == root && wanted == base_title)
++            && !entries.iter().any(|e| e["season"]["title"] == wanted)
++        {
++            let created=self.post("add",json!({"title":wanted,"cover":meta["cover"],"desc":text(meta,"desc",""),"season_price":0}),true).await;
++            entries = self.list().await?;
++            if let Some(found) = entries.iter().find(|x| x["season"]["title"] == wanted) {
++                self.info(format!(
++                    "已创建年度合集 {wanted}（ID={}）",
++                    found["season"]["id"]
++                ));
++            } else {
++                created?;
++            }
++        } else if title == root {
++            entries = self.list().await?;
++        }
++        let mut matches = entries
++            .into_iter()
++            .filter(|e| e["season"]["title"] == wanted);
++        let mut target = matches
++            .next()
++            .ok_or_else(|| invalid("Annual collection missing"))?;
++        if matches.next().is_some() {
++            return Err(invalid("Ambiguous annual collection"));
++        }
++        if target["season"]["no_section"].as_i64().unwrap_or_default() != 0 {
++            let season = id(&target["season"])?;
++            self.post(
++                "section/switch",
++                json!({"season_id":season,"no_section":0}),
++                true,
++            )
++            .await?;
++            target = self
++                .list()
++                .await?
++                .into_iter()
++                .find(|e| e["season"]["id"] == season)
++                .ok_or_else(|| invalid("Cannot read switched collection"))?;
++        }
++        Ok(target)
++    }
++    async fn edit(&self, season: i64, sid: i64, name: &str, items: &[V]) -> Result<()> {
++        self.post("section/edit",json!({"section":{"id":sid,"type":0,"seasonId":season,"title":name},"sorts":sorts(items)?,"captcha_token":""}),false).await?;
++        Ok(())
++    }
++    pub(super) async fn join(&self, bv: &str, day: &str, base: i64) -> Result<()> {
++        let day: Date = day
++            .parse()
++            .map_err(|_| invalid("Invalid collection date"))?;
++        let ep = self.episode(bv).await?;
++        let target = self.annual(base, day).await?;
++        let season = id(&target["season"])?;
++        let name = label(day);
++        let sections = sections(&target);
++        let matches: Vec<_> = sections.iter().filter(|s| s["title"] == name).collect();
++        let sid = match matches.as_slice() {
++            [s] => id(s)?,
++            [] => {
++                if let Some(empty) = sections
++                    .iter()
++                    .find(|s| s["epCount"] == 0 && s["title"] == "正片")
++                {
++                    let sid = id(empty)?;
++                    if !self.detail(sid).await?.is_empty() {
++                        return Err(invalid("Section changed"));
++                    }
++                    self.edit(season, sid, &name, &[]).await?;
++                    sid
++                } else {
++                    if sections.len() >= 10 {
++                        return Err(invalid("Collection has ten sections"));
++                    }
++                    let new = self
++                        .post(
++                            "section/add",
++                            json!({"type":0,"seasonId":season,"title":name,"captcha_token":""}),
++                            false,
++                        )
++                        .await?;
++                    positive(&new, "id")
++                        .or_else(|| new.as_i64())
++                        .filter(|i| *i > 0)
++                        .ok_or_else(|| invalid("Cannot confirm section ID"))?
++                }
++            }
++            _ => return Err(invalid("Duplicate monthly sections")),
++        };
++        let mut items = self.detail(sid).await?;
++        if !items.iter().any(|i| i["aid"] == ep["aid"]) {
++            if sections
++                .iter()
++                .filter_map(|s| s["epCount"].as_u64())
++                .sum::<u64>()
++                >= 1000
++            {
++                return Err(invalid("Collection full"));
++            }
++            self.post(
++                "section/episodes/add",
++                json!({"sectionId":sid,"episodes":[ep]}),
++                false,
++            )
++            .await?;
++            items = self.detail(sid).await?;
++        }
++        if !items.iter().any(|i| i["aid"] == ep["aid"]) {
++            return Err(invalid("Could not confirm collection membership"));
++        }
++        let date =
++            Regex::new(r"[0-9]{4}-[0-9]{2}-[0-9]{2}").map_err(|_| invalid("Date pattern"))?;
++        let mut keyed = Vec::new();
++        for item in &items {
++            let title = text(item, "archiveTitle", text(item, "title", ""));
++            let found: BTreeSet<_> = date.find_iter(title).map(|m| m.as_str()).collect();
++            let d = if item["aid"] == ep["aid"] {
++                day
++            } else if found.len() == 1 {
++                found
++                    .first()
++                    .and_then(|v| v.parse().ok())
++                    .ok_or_else(|| invalid("Invalid recording date"))?
++            } else if found.is_empty() {
++                let view = self
++                    .get(API, "/x/web-interface/view", json!({"aid":item["aid"]}))
++                    .await?;
++                text(&view["pages"][0], "part", "")
++                    .get(..10)
++                    .and_then(|s| s.parse().ok())
++                    .ok_or_else(|| invalid("Missing recording date"))?
++            } else {
++                return Err(invalid("Ambiguous date in collection title"));
++            };
++            keyed.push((
++                (
++                    std::cmp::Reverse(d),
++                    title.split('】').next().is_some_and(|s| s.contains("弹幕")),
++                ),
++                item.clone(),
++            ));
++        }
++        keyed.sort_by_key(|x| x.0);
++        let ordered: Vec<_> = keyed.into_iter().map(|x| x.1).collect();
++        if ordered != items {
++            self.edit(season, sid, &name, &ordered).await?;
++            if sorts(&self.detail(sid).await?)? != sorts(&ordered)? {
++                return Err(invalid("Collection order not confirmed"));
++            }
++        }
++        self.info(format!(
++            "稿件 {bv} 已加入 {}（ID={season}，小节 {name}）；同日清屏在上、弹幕在下",
++            text(&target["season"], "title", "")
++        ));
++        Ok(())
++    }
++}
+diff --git a/rust-srec/crates/srec-pipeline/src/biliup/store.rs b/rust-srec/crates/srec-pipeline/src/biliup/store.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..eb47b80d73f1e3ad13ba488bbd3f25726ae53b19
+--- /dev/null
++++ b/rust-srec/crates/srec-pipeline/src/biliup/store.rs
+@@ -0,0 +1,221 @@
++use super::{Batch, Biliup, Client, cover, db, invalid, positive, submit, text, valid_bv};
++use serde_json::{Value as V, json};
++use sqlx::Row;
++use srec_core::CoreResult as Result;
++
++impl Biliup {
++    pub async fn recent(&self, offset: i64) -> Result<V> {
++        let rows=sqlx::query(
++            "WITH page AS (
++             SELECT coalesce(nullif(s.bvid,''),s.article) AS key,s.bvid,max(p.updated_at) AS latest
++             FROM bili_submission_parts p JOIN bili_submissions s USING(article)
++             GROUP BY key ORDER BY latest DESC,key LIMIT 11 OFFSET ?)
++             SELECT page.key,page.bvid,p.session_id,coalesce(l.streamer_name,r.name,'') AS streamer,
++             l.start_time, count(*) AS parts,sum(p.status='done') AS completed
++             FROM page JOIN bili_submissions s ON coalesce(nullif(s.bvid,''),s.article)=page.key
++             JOIN bili_submission_parts p ON p.article=s.article
++             LEFT JOIN live_sessions l ON l.id=p.session_id LEFT JOIN streamers r ON r.id=l.streamer_id
++             GROUP BY page.key,p.session_id ORDER BY page.latest DESC,page.key,l.start_time,p.session_id"
++        ).bind(offset).fetch_all(self.pool()?).await.map_err(db)?;
++        let mut items = Vec::new();
++        for (index, row) in rows.iter().enumerate() {
++            let key = row.get::<String, _>("key");
++            if index == 0 || rows[index - 1].get::<String, _>("key") != key {
++                items.push(
++                    json!({"id":key,"bvid":row.get::<Option<String>,_>("bvid"),"sessions":[]}),
++                );
++            }
++            if let Some(sessions) = items.last_mut().and_then(|v| v["sessions"].as_array_mut()) {
++                sessions.push(json!({"id":row.get::<String,_>("session_id"),"streamer":row.get::<String,_>("streamer"),"start":row.get::<Option<i64>,_>("start_time"),"parts":row.get::<i64,_>("parts"),"completed":row.get::<i64,_>("completed")}));
++            }
++        }
++        Ok(V::Array(items))
++    }
++    pub async fn history(&self, sid: &str) -> Result<V> {
++        let rows=sqlx::query("SELECT s.article,s.uid,s.version,s.bvid,s.group_name,s.day,p.path,p.status,t.status AS season,t.error FROM bili_submission_parts p JOIN bili_submissions s USING(article) LEFT JOIN bili_season_tasks t USING(article) WHERE p.session_id=? ORDER BY s.article,p.path").bind(sid).fetch_all(self.pool()?).await.map_err(db)?;
++        Ok(V::Array(rows.iter().map(|r|{
++            let field=|name:&str|r.try_get::<String,_>(name).ok();
++            json!({"article":field("article"),"uid":r.get::<i64,_>("uid").to_string(),"version":field("version"),"bvid":field("bvid"),"group":field("group_name"),"day":field("day"),"path":field("path"),"status":field("status"),"season":field("season"),"error":field("error")})
++        }).collect()))
++    }
++    pub async fn retry_season(&self, key: &str) -> Result<()> {
++        let _guard = self.lock(key).await;
++        self.join(key, None).await
++    }
++    async fn client_for(&self, key: &str) -> Result<Client> {
++        let (uid, route): (i64, String) =
++            sqlx::query_as("SELECT uid,proxy_route FROM bili_submissions WHERE article=?")
++                .bind(key)
++                .fetch_one(self.pool()?)
++                .await
++                .map_err(db)?;
++        let route: V = serde_json::from_str(&route).map_err(|_| invalid("Bad proxy route"))?;
++        let login = self.login(&json!({"account":uid.to_string()})).await?;
++        let c = Client::from_login(&login, &self.proxy(&json!({"proxy_route":route})).await?)?;
++        if c.identity().await?.0 != uid {
++            return Err(invalid("Bilibili account changed"));
++        }
++        Ok(c)
++    }
++    pub async fn resolve_part(
++        &self,
++        key: &str,
++        sid: &str,
++        path: &str,
++        bv: Option<&str>,
++    ) -> Result<()> {
++        let _guard = self.lock(key).await;
++        if let Some(id) = bv {
++            if !valid_bv(id) {
++                return Err(invalid("Invalid BVID"));
++            }
++            let c = self.client_for(key).await?;
++            if c.owner(id).await? != c.identity().await?.0 {
++                return Err(invalid("BVID belongs to another account"));
++            }
++            self.record(key, sid, path, id).await
++        } else {
++            let changed=sqlx::query("UPDATE bili_submission_parts SET status='retry' WHERE article=? AND session_id=? AND path=? AND status IN ('unknown','inflight')").bind(key).bind(sid).bind(path).execute(self.pool()?).await.map_err(db)?;
++            if changed.rows_affected() != 1 {
++                return Err(invalid("No unresolved part"));
++            }
++            Ok(())
++        }
++    }
++    async fn join(&self, key: &str, ctx: Option<&srec_processors::ProcessorContext>) -> Result<()> {
++        let _guard = self.seasons.lock().await;
++        let pool = self.pool()?;
++        let (bv,day,season):(String,String,i64)=sqlx::query_as("SELECT bvid,day,season_id FROM bili_submissions JOIN bili_season_tasks USING(article) WHERE article=? AND bvid IS NOT NULL").bind(key).fetch_one(pool).await.map_err(db)?;
++        let result = async {
++            let mut client = self.client_for(key).await?;
++            client.log = ctx.map(|c| c.log_sink.clone());
++            client.join(&bv, &day, season).await
++        }
++        .await;
++        sqlx::query("UPDATE bili_season_tasks SET status=?,error=? WHERE article=?")
++            .bind(if result.is_ok() { "done" } else { "failed" })
++            .bind(result.as_ref().err().map(ToString::to_string))
++            .bind(key)
++            .execute(pool)
++            .await
++            .map_err(db)?;
++        result
++    }
++    async fn record(&self, key: &str, sid: &str, path: &str, id: &str) -> Result<()> {
++        let mut tx = self.pool()?.begin().await.map_err(db)?;
++        let update = sqlx::query(
++            "UPDATE bili_submissions SET bvid=? WHERE article=? AND (bvid IS NULL OR bvid=?)",
++        )
++        .bind(id)
++        .bind(key)
++        .bind(id)
++        .execute(&mut *tx)
++        .await
++        .map_err(db)?;
++        if update.rows_affected() != 1 {
++            return Err(invalid("Conflicting BVID"));
++        }
++        let part=sqlx::query("UPDATE bili_submission_parts SET status='done',updated_at=unixepoch() WHERE article=? AND session_id=? AND path=? AND status IN ('inflight','unknown')").bind(key).bind(sid).bind(path).execute(&mut *tx).await.map_err(db)?;
++        if part.rows_affected() != 1 {
++            return Err(invalid("No matching pending part"));
++        }
++        tx.commit().await.map_err(db)
++    }
++
++    pub(super) async fn send_part(
++        &self,
++        b: &Batch<'_>,
++        path: &str,
++        v: &str,
++    ) -> Result<(String, bool, u64)> {
++        let key = b.key(path, v)?;
++        let _guard = self.lock(&key).await;
++        let sid = &b.input.session_id;
++        let pool = self.pool()?;
++        let completed: Option<(i64, i64, Option<String>)> = sqlx::query_as(
++            "SELECT s.uid,p.size,s.bvid FROM bili_submission_parts p
++             JOIN bili_submissions s USING(article) WHERE p.session_id=? AND p.path=?
++             AND s.version=? AND p.status='done'
++             ORDER BY (p.article=?) DESC,p.updated_at DESC LIMIT 1",
++        )
++        .bind(sid)
++        .bind(path)
++        .bind(v)
++        .bind(&key)
++        .fetch_optional(pool)
++        .await
++        .map_err(db)?;
++        let meta = tokio::fs::metadata(path).await;
++        if let Some((uid, size, bv)) = completed {
++            if uid != b.uid {
++                return Err(invalid("This part was uploaded under another account"));
++            }
++            let id = bv.ok_or_else(|| invalid("Missing BVID for uploaded part"))?;
++            if meta.is_ok_and(|m| m.len() != size as u64) {
++                return Err(invalid("Uploaded file size changed"));
++            }
++            return Ok((id, true, size as u64));
++        }
++        let size = meta.map_err(|_| invalid("Missing Bilibili input"))?.len() as i64;
++        if size <= 0 {
++            return Err(invalid("Empty video"));
++        }
++        let bv: Option<String> =
++            sqlx::query_scalar("SELECT bvid FROM bili_submissions WHERE article=?")
++                .bind(&key)
++                .fetch_optional(pool)
++                .await
++                .map_err(db)?
++                .flatten();
++        let cover = if bv.is_none() {
++            b.ctx.info(format!(
++                "[bili-upload] 准备封面 · {}",
++                text(&b.cfg, "cover", "auto")
++            ));
++            cover::generate(b, path, v).await?
++        } else {
++            None
++        };
++        let params = submit::args(b, v, bv.as_deref(), cover.as_ref().map(|c| c.path.as_str()))?;
++        let mut tx = pool.begin().await.map_err(db)?;
++        sqlx::query("INSERT INTO bili_submissions(article,uid,group_name,day,version,bvid,cookie_path,proxy_route) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(article) DO UPDATE SET cookie_path=excluded.cookie_path,proxy_route=excluded.proxy_route,bvid=coalesce(bili_submissions.bvid,excluded.bvid)")
++            .bind(&key).bind(b.uid).bind(text(&b.cfg,"group_name","")).bind(&b.day).bind(v).bind(&bv).bind("").bind(b.cfg["proxy_route"].to_string()).execute(&mut *tx).await.map_err(db)?;
++        let mut new_season = false;
++        if let Some(season) = positive(&b.cfg, "season_id") {
++            new_season=sqlx::query("INSERT OR IGNORE INTO bili_season_tasks(article,season_id,status) VALUES(?,?,'pending')").bind(&key).bind(season).execute(&mut *tx).await.map_err(db)?.rows_affected()==1;
++        }
++        let claim=sqlx::query("INSERT INTO bili_submission_parts(article,session_id,path,size,status,updated_at) VALUES(?,?,?,?,?,unixepoch()) ON CONFLICT(article,session_id,path) DO UPDATE SET size=excluded.size,status=excluded.status,updated_at=unixepoch() WHERE status!='done'")
++            .bind(&key).bind(sid).bind(path).bind(size).bind("inflight").execute(&mut *tx).await.map_err(db)?;
++        if claim.rows_affected() != 1 {
++            return Err(invalid("Part already claimed"));
++        }
++        tx.commit().await.map_err(db)?;
++        let id = match submit::upload(self, b, path, bv.as_deref(), params).await {
++            Ok(id) => id,
++            Err(e) => {
++                sqlx::query("UPDATE bili_submission_parts SET status='unknown' WHERE article=? AND session_id=? AND path=? AND status='inflight'").bind(&key).bind(sid).bind(path).execute(pool).await.map_err(db)?;
++                return Err(e);
++            }
++        };
++        self.record(&key, sid, path, &id).await?;
++        if let Some(cover) = cover
++            && text(&b.cfg, "cover", "auto") == "auto"
++        {
++            let file = cover.path.clone();
++            drop(cover);
++            if matches!(tokio::fs::try_exists(&file).await, Ok(false)) {
++                b.ctx.info(format!("[bili-upload] 已删除自动封面：{file}"));
++            } else {
++                b.ctx
++                    .warn("[bili-upload] 自动封面清理未确认，不影响投稿成功");
++            }
++        }
++        if (new_season || bv.is_none())
++            && positive(&b.cfg, "season_id").is_some()
++            && let Err(e) = self.join(&key, Some(b.ctx)).await
++        {
++            b.ctx.warn(format!("[bili-upload] 稿件 {id} 已创建，但年度合集归集失败：{e}；请单独处理合集，不要重新首投"));
++        }
++        Ok((id, false, size as u64))
++    }
++}
+diff --git a/rust-srec/crates/srec-pipeline/src/biliup/submit.rs b/rust-srec/crates/srec-pipeline/src/biliup/submit.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..7dc4b9423a1db542d6ee48883a94ef53c837f4d5
+--- /dev/null
++++ b/rust-srec/crates/srec-pipeline/src/biliup/submit.rs
+@@ -0,0 +1,336 @@
++use super::{Batch, invalid, positive, text};
++use regex::Regex;
++use serde_json::{Value as V, json};
++use srec_core::CoreResult as Result;
++use srec_core::domain::processor::JobPhase;
++use std::{collections::BTreeSet, time::Duration};
++use tokio::process::Command;
++
++fn render(s: &str, b: &Batch<'_>, version: &str, for_title: bool) -> String {
++    let group = text(&b.cfg, "group_name", "");
++    let name = if for_title && version == "danmu" {
++        format!("{group}丨弹幕版")
++    } else {
++        group.into()
++    };
++    s.replace("{streamer}", &name)
++        .replace("{date}", &b.day)
++        .replace("{streamer_tags}", text(&b.cfg, "streamer_tags", ""))
++        .replace("{group_tags}", text(&b.cfg, "tag", ""))
++        .replace(
++            "{version}",
++            if version == "danmu" {
++                "弹幕版"
++            } else {
++                "清屏版"
++            },
++        )
++        .replace("{title}", &b.title)
++}
++
++fn extras(c: &V) -> Result<V> {
++    let mut extra = match &c["extra_fields"] {
++        V::Null => json!({}),
++        V::String(s) if s.trim().is_empty() => json!({}),
++        V::String(s) => serde_json::from_str(s).map_err(|_| invalid("Invalid extra fields"))?,
++        v => v.clone(),
++    };
++    if !extra.is_object() {
++        return Err(invalid("Extra fields must be an object"));
++    }
++    for key in ["watermark", "no_disturbance"] {
++        let value = match text(c, key, if key == "watermark" { "off" } else { "inherit" }) {
++            "on" => 1,
++            "off" => 0,
++            "inherit" => continue,
++            _ => return Err(invalid("Invalid flag")),
++        };
++        if key == "watermark" {
++            if !extra[key].is_null() && !extra[key].is_object() {
++                return Err(invalid("watermark must be an object"));
++            }
++            extra[key]["state"] = json!(value);
++        } else {
++            extra[key] = json!(value);
++        }
++    }
++    Ok(extra)
++}
++
++pub(super) fn tags(b: &Batch<'_>, v: &str) -> String {
++    let c = &b.cfg;
++    let tag = render(
++        text(
++            c,
++            "tags",
++            "直播回放,直播录像,录播,{streamer},{streamer_tags},{streamer}直播回放,{streamer}直播录像",
++        ),
++        b,
++        v,
++        false,
++    ) + ","
++        + text(c, "tag", "");
++    let mut seen = BTreeSet::new();
++    tag.split([',', '，'])
++        .map(str::trim)
++        .filter(|s| !s.is_empty() && seen.insert(*s))
++        .take(10)
++        .collect::<Vec<_>>()
++        .join(",")
++}
++
++fn display_command(cmd: &Command) -> String {
++    let cmd = cmd.as_std();
++    let mut parts = vec![cmd.get_program().to_string_lossy().into_owned()];
++    let mut hide = false;
++    for arg in cmd.get_args() {
++        let value = arg.to_string_lossy();
++        let masked = hide;
++        hide = matches!(
++            value.as_ref(),
++            "--proxy" | "--extra-fields" | "--source" | "--desc" | "--dynamic"
++        );
++        parts.push(if masked {
++            "[已隐藏]".to_string()
++        } else if value.chars().any(|c| c.is_whitespace() || c.is_control()) {
++            format!("{value:?}")
++        } else {
++            value.into_owned()
++        });
++    }
++    parts.join(" ")
++}
++
++pub(super) fn args(
++    b: &Batch<'_>,
++    v: &str,
++    bv: Option<&str>,
++    cover: Option<&str>,
++) -> Result<Vec<String>> {
++    let c = &b.cfg;
++    let mut out: Vec<String> = Vec::new();
++    if let Some(proxy) = b.proxy.endpoint() {
++        out.extend(["--proxy".into(), proxy.url_with_login()]);
++    }
++    if let Some(id) = bv {
++        out.extend(["append".into(), "--vid".into(), id.to_owned()]);
++    } else {
++        let mut title = render(
++            text(c, "title_template", "【{streamer}】{date} {title}"),
++            b,
++            v,
++            true,
++        );
++        if !text(c, "title_suffix", "").is_empty() {
++            title.push(' ');
++            title += &render(text(c, "title_suffix", ""), b, v, true);
++        }
++        let tags = tags(b, v);
++        let copyright = positive(c, "copyright").unwrap_or(1);
++        if copyright == 2 && text(c, "source", "").is_empty() {
++            return Err(invalid("Reposts require a source"));
++        }
++        out.extend([
++            "upload".into(),
++            "--title".into(),
++            title,
++            "--copyright".into(),
++            copyright.to_string(),
++            "--tag".into(),
++            tags,
++            "--tid".into(),
++            positive(c, "tid").unwrap_or(171).to_string(),
++        ]);
++        for key in ["desc", "source", "dynamic"] {
++            if !text(c, key, "").is_empty() && (key != "source" || copyright == 2) {
++                out.extend([format!("--{key}"), render(text(c, key, ""), b, v, false)]);
++            }
++        }
++        if let Some(file) = cover {
++            out.extend(["--cover".into(), file.into()]);
++        }
++        for key in [
++            "dtime",
++            "tid_v2",
++            "interactive",
++            "mission_id",
++            "dolby",
++            "hires",
++            "no_reprint",
++            "charging_pay",
++            "is_only_self",
++        ] {
++            if let Some(value) = c[key].as_i64() {
++                out.extend([format!("--{}", key.replace('_', "-")), value.to_string()]);
++            }
++        }
++        for key in ["up_selection_reply", "up_close_reply", "up_close_danmu"] {
++            if c[key] == true {
++                if text(c, "submit", "web") != "app" {
++                    return Err(invalid("Reply options require app submission"));
++                }
++                out.push(format!("--{}", key.replace('_', "-")));
++            }
++        }
++        let extra = extras(c)?;
++        if extra != json!({}) {
++            out.extend(["--extra-fields".into(), extra.to_string()]);
++        }
++    }
++    out.extend([
++        "--submit".into(),
++        text(c, "submit", "web").into(),
++        "--line".into(),
++        text(c, "line", "txa").into(),
++        "--limit".into(),
++        positive(c, "limit").unwrap_or(20).to_string(),
++    ]);
++    Ok(out)
++}
++
++fn confirmed(log: &str, bv: Option<&str>) -> Result<String> {
++    let pattern = Regex::new(r"\bBV[A-Za-z0-9]{10}\b").map_err(|_| invalid("BVID pattern"))?;
++    let failed =
++        Regex::new(r#"(?i)\bcode"?\s*:\s*-?[1-9]\d*"#).map_err(|_| invalid("Response pattern"))?;
++    if failed.is_match(log) {
++        return Err(invalid("Bilibili reported a submission error."));
++    }
++    let ids = log
++        .lines()
++        .filter(|l| l.contains("bvid") || l.contains("BVID"))
++        .flat_map(|line| pattern.find_iter(line).map(|m| m.as_str()))
++        .collect::<BTreeSet<_>>();
++    if ids.len() == 1
++        && let Some(id) = ids.first()
++        && bv.is_none_or(|expected| expected == *id)
++    {
++        return Ok((*id).to_owned());
++    }
++    Err(invalid("Biliup did not return a unique matching BVID."))
++}
++
++pub(super) async fn upload(
++    service: &super::Biliup,
++    b: &Batch<'_>,
++    path: &str,
++    bv: Option<&str>,
++    params: Vec<String>,
++) -> Result<String> {
++    let c = &b.cfg;
++    #[cfg(test)]
++    let binary = text(c, "binary_path", "biliup");
++    #[cfg(not(test))]
++    let binary = "biliup";
++
++    let attempts = if b.ctx.has_step_retry {
++        1
++    } else {
++        positive(c, "max_attempts").unwrap_or(2).min(10)
++    };
++    for i in 1..=attempts {
++        if b.ctx.cancellation_token.is_cancelled() {
++            return Err(invalid("Bilibili upload cancelled"));
++        }
++        let mut cmd = if let Some(limit) = positive(c, "speed_limit") {
++            let mut cmd = Command::new("trickle");
++            cmd.args(["-u", &limit.to_string(), binary]);
++            cmd
++        } else {
++            Command::new(binary)
++        };
++        b.proxy.apply_environment(&mut cmd);
++        let login = service.cli_login(b).await?;
++        cmd.arg("--user-cookie")
++            .arg(&login.path)
++            .args(&params)
++            .arg(path);
++        b.ctx.progress.set_attempt(i as u32, attempts as u32);
++        b.totals.report(b.ctx, path, 0, None, None);
++        let action = if bv.is_some() { "追加" } else { "首投" };
++        let name = srec_core::domain::processor::progress_file_name(path).unwrap_or_default();
++        b.ctx
++            .info(format!("[bili-upload] {action} {i}/{attempts}: {name}"));
++        b.ctx
++            .info(format!("[bili-upload] 执行命令: {}", display_command(&cmd)));
++        let output = super::progress::run(&mut cmd, b.ctx, path, &b.totals).await;
++        // A local credential conflict must not turn an accepted post into another upload.
++        if let Err(e) = service.sync_login(&login).await {
++            b.ctx.warn(format!("[bili-upload] 登录凭据回写失败：{e}"));
++        }
++        drop(login);
++        let result = output.and_then(|(status, log)| {
++            if status.success() {
++                confirmed(&log, bv)
++            } else {
++                Err(invalid(format!("biliup failed ({status})")))
++            }
++        });
++        match result {
++            Ok(id) => {
++                b.ctx.info(format!(
++                    "[bili-upload] {action}成功：返回 BVID={id}（退出码=0）"
++                ));
++                return Ok(id);
++            }
++            Err(e) => {
++                b.ctx.warn(format!("[bili-upload] {action}失败：{e}"));
++                if i == attempts || b.ctx.cancellation_token.is_cancelled() {
++                    return Err(e);
++                }
++            }
++        }
++        let delay = c["retry_wait"].as_u64().unwrap_or(20).min(3600);
++        b.ctx
++            .warn(format!("[bili-upload] {delay} 秒后自动重试{action}"));
++        b.totals
++            .report(b.ctx, path, 0, None, Some(JobPhase::Retrying));
++        tokio::select! {
++            _=b.ctx.cancellation_token.cancelled()=>return Err(invalid("Bilibili upload cancelled")),
++            _=tokio::time::sleep(Duration::from_secs(delay))=>{}
++        }
++    }
++    Err(invalid("Bilibili attempts exhausted"))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn logged_command_hides_private_arguments() {
++        let mut cmd = Command::new("biliup");
++        cmd.args([
++            "--proxy",
++            "https://login:password@proxy",
++            "upload",
++            "--extra-fields",
++            "private-json",
++            "--title",
++            "a title",
++            "file.mp4",
++        ]);
++        let line = display_command(&cmd);
++        assert!(!line.contains("password") && !line.contains("private-json"));
++        assert!(line.contains("a title") && line.contains("file.mp4"));
++    }
++    #[test]
++    fn avoids_false_success_from_command_and_mismatched_append() {
++        let bv = "BV1aaaaaaaaa";
++        assert!(confirmed(r#"{"code":-400,"bvid":"BV1aaaaaaaaa"}"#, Some(bv)).is_err());
++        assert!(confirmed("append --vid BV1aaaaaaaaa", Some(bv)).is_err());
++        assert!(confirmed("bvid BV1bbbbbbbbb", Some(bv)).is_err());
++        assert!(confirmed("bvid BV1aaaaaaaaa BV1bbbbbbbbb", None).is_err());
++        assert_eq!(
++            confirmed(r#"ResponseData {"bvid": String("BV1aaaaaaaaa")}"#, None).unwrap(),
++            bv
++        );
++    }
++    #[test]
++    fn tri_state_watermark_keeps_other_fields() {
++        let c = json!({"watermark":"off","no_disturbance":"inherit","extra_fields":{"watermark":{"state":1,"type":2},"no_disturbance":1}});
++        assert_eq!(
++            extras(&c).unwrap(),
++            json!({"watermark":{"state":0,"type":2},"no_disturbance":1})
++        );
++        assert_eq!(extras(&json!({"watermark":"inherit"})).unwrap(), json!({}));
++    }
++}
+diff --git a/rust-srec/crates/srec-pipeline/src/biliup/tests.rs b/rust-srec/crates/srec-pipeline/src/biliup/tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..fe1c218fcd74da56d371b8ffd2783fc56c063c6a
+--- /dev/null
++++ b/rust-srec/crates/srec-pipeline/src/biliup/tests.rs
+@@ -0,0 +1,656 @@
++use super::*;
++
++#[test]
++fn grouped_metadata_and_versions_are_unambiguous() {
++    let group = json!({"name":"channel","members":["a","b"],"account":"42","watermark":"on","no_disturbance":"inherit","season_id":123});
++    let cfg = json!({"groups":[group],"no_disturbance":"off","watermark":"off"});
++    let merged = resolve(cfg, "b").unwrap();
++    assert_eq!(merged["account"], "42");
++    assert!(merged["cookie_path"].is_null());
++    assert_eq!(merged["watermark"], "on");
++    assert_eq!(merged["no_disturbance"], "off");
++    assert_eq!(version(&merged, "a.FLV").unwrap(), Some("clean"));
++    assert_eq!(version(&merged, "a.MP4").unwrap(), Some("danmu"));
++    assert!(resolve(json!({"groups":[group,group]}), "a").is_err());
++    assert!(
++        version(
++            &json!({"version":"pattern","clean_pattern":"^a","danmu_pattern":"mp4$"}),
++            "a.mp4"
++        )
++        .is_err()
++    );
++    assert_eq!(
++        version(&json!({"version":"clean"}), "a.mp4").unwrap(),
++        Some("clean")
++    );
++}
++
++#[cfg(unix)]
++#[tokio::test]
++async fn concurrent_parts_share_one_submission_and_only_completed_parts_are_skipped() {
++    use std::{fs, os::unix::fs::PermissionsExt};
++    let tmp = tempfile::tempdir().unwrap();
++    let exe = tmp.path().join("biliup");
++    let file = tmp.path().join("account.json");
++    fs::write(&file, test_login(42).to_string()).unwrap();
++    fs::write(
++        &exe,
++        r#"#!/bin/sh
++set -eu
++test "$1" = --user-cookie
++test -f "$2"
++base="$(dirname "$0")/account.json"
++echo "$*" >> "$base.calls"
++case "$*" in
++*lost.flv)
++    if test -f "$base.recovered"; then
++        echo '{"code":0,"data":{"bvid":"BV1aaaaaaaaa"}}'
++    elif test -f "$base.started"; then
++        echo 'submission status unknown'
++    else
++        touch "$base.started"
++        echo 'Upload completed: response lost'
++        exit 1
++    fi;;
++*"弹幕版"*) echo '{"code":0,"data":{"bvid":"BV1bbbbbbbbb"}}';;
++*) echo 'ResponseData { code: 0, data: Some(Object {"bvid": String("BV1aaaaaaaaa")}) }';;
++esac
++"#,
++    )
++    .unwrap();
++    fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
++    let pool = srec_sqlite::init_pool_with_size("sqlite::memory:", 1)
++        .await
++        .unwrap();
++    srec_sqlite::run_migrations(&pool).await.unwrap();
++    let mut service = test_service(pool);
++    service.account_dir = tmp.path().to_owned();
++    service
++        .save_profile(&test_login(42), "test", false)
++        .await
++        .unwrap();
++    let input = ProcessorInput::new(vec![], vec![], "abc", "session1").with_streamer_name("alpha");
++    let ctx = ProcessorContext::noop("job");
++    let mut b = Batch {
++        totals: Default::default(),
++        input: &input,
++        ctx: &ctx,
++        cfg: json!({"binary_path":exe,"account":"42","group_name":"alpha","group_key":"stable","cover":"none","max_attempts":2,"retry_wait":0}),
++        day: "2026-12-14".into(),
++        title: "a title".into(),
++        uid: 42,
++        proxy: ProxyTarget::Direct,
++    };
++    let paths = ["a.flv", "b.flv", "a.mp4", "lost.flv", "next.flv"].map(|name| {
++        let path = tmp.path().join(name);
++        fs::write(&path, b"data").unwrap();
++        path.to_str().unwrap().to_owned()
++    });
++    sqlx::query("CREATE TABLE bili_upload_segment_state(session_id TEXT, file_path TEXT, status TEXT, file_size INTEGER, bvid TEXT)").execute(service.pool().unwrap()).await.unwrap();
++    sqlx::query("INSERT INTO bili_upload_segment_state VALUES ('session1',?,'unknown',4,NULL)")
++        .bind(&paths[0])
++        .execute(service.pool().unwrap())
++        .await
++        .unwrap();
++    let (a, b2) = tokio::join!(
++        service.send_part(&b, &paths[0], "clean"),
++        service.send_part(&b, &paths[1], "clean")
++    );
++    assert_eq!(a.unwrap().0, b2.unwrap().0);
++    b.cfg["group_name"] = json!("new name");
++    assert!(service.send_part(&b, &paths[0], "clean").await.unwrap().1);
++    b.cfg["group_key"] = json!("changed");
++    assert!(service.send_part(&b, &paths[0], "clean").await.unwrap().1);
++    b.uid = 100;
++    assert!(service.send_part(&b, &paths[0], "clean").await.is_err());
++    b.uid = 42;
++    b.cfg["group_key"] = json!("stable");
++    b.cfg["group_name"] = json!("alpha");
++    assert_eq!(
++        service.send_part(&b, &paths[2], "danmu").await.unwrap().0,
++        "BV1bbbbbbbbb"
++    );
++    assert!(service.send_part(&b, &paths[3], "clean").await.is_err());
++    let history = service.history("session1").await.unwrap();
++    assert_eq!(
++        history
++            .as_array()
++            .unwrap()
++            .iter()
++            .filter(|r| r["status"] == "unknown")
++            .count(),
++        1
++    );
++    assert!(!service.send_part(&b, &paths[4], "clean").await.unwrap().1);
++    fs::write(tmp.path().join("account.json.recovered"), b"").unwrap();
++    assert!(!service.send_part(&b, &paths[3], "clean").await.unwrap().1);
++    sqlx::query("UPDATE bili_submission_parts SET status='inflight' WHERE path=?")
++        .bind(&paths[3])
++        .execute(service.pool().unwrap())
++        .await
++        .unwrap();
++    assert!(!service.send_part(&b, &paths[3], "clean").await.unwrap().1);
++    assert!(service.send_part(&b, &paths[3], "clean").await.unwrap().1);
++    let calls = fs::read_to_string(tmp.path().join("account.json.calls")).unwrap();
++    let lines = calls.lines().collect::<Vec<_>>();
++    assert_eq!(lines.len(), 8);
++    assert!(lines[3..5].iter().all(|l| l.ends_with("lost.flv")));
++    assert!(lines[5].ends_with("next.flv"));
++    assert!(
++        lines[6..]
++            .iter()
++            .all(|l| l.contains("append --vid BV1aaaaaaaaa"))
++    );
++    assert!(lines[0].contains("upload --title 【alpha】2026-12-14 a title"));
++    assert!(lines[1].contains("append --vid BV1aaaaaaaaa"));
++    assert!(!lines[1].contains("--title"));
++    assert!(lines[2].contains("alpha丨弹幕版"));
++}
++
++#[tokio::test]
++#[ignore = "Requires FFmpeg with librsvg and drawtext, COVER_FONT and COVER_VIDEO"]
++async fn auto_cover_renders_both_versions() {
++    let input = ProcessorInput::new(vec![], vec![], "abc", "session");
++    let ctx = ProcessorContext::noop("job");
++    let b = Batch {
++        totals: Default::default(),
++        input: &input,
++        ctx: &ctx,
++        cfg: json!({"group_name":"测试频道","font":std::env::var("COVER_FONT").unwrap()}),
++        day: "2026-12-14".into(),
++        title: "test".into(),
++        uid: 1,
++        proxy: ProxyTarget::Direct,
++    };
++    let path = std::env::var("COVER_VIDEO").unwrap();
++    let mut results = vec![];
++    for v in ["clean", "danmu"] {
++        let cover = cover::generate(&b, &path, v).await.unwrap().unwrap();
++        let data = std::fs::read(&cover.path).unwrap();
++        assert!(data.starts_with(&[0xff, 0xd8]));
++        results.push(data);
++    }
++    assert_ne!(results[0], results[1]);
++}
++
++#[tokio::test]
++async fn membership_overrides_personal_accounts_across_presets() {
++    let pool = srec_sqlite::init_pool_with_size("sqlite::memory:", 1)
++        .await
++        .unwrap();
++    srec_sqlite::run_migrations(&pool).await.unwrap();
++    sqlx::raw_sql("INSERT INTO streamers(id,name,url,platform_config_id,state) VALUES ('a','same','https://www.huya.com/one','platform-huya','NOT_LIVE'), ('b','same','https://www.huya.com/two','platform-huya','NOT_LIVE');
++ INSERT INTO job_presets(id,name,processor,config) VALUES ('other','other','biliup','{}');").execute(&pool).await.unwrap();
++    let service = test_service(pool.clone());
++    for id in [2, 3] {
++        service
++            .save_profile(&test_login(id), &format!("login-{id}"), false)
++            .await
++            .unwrap();
++    }
++    let raw = json!({"bili_preset_id":"other","account":"1"});
++    let original = json!([{"name":"alpha","members":["a"],"account":"2","watermark":"off"}]);
++    let empty = service.group_catalog().await.unwrap();
++    let choice = json!({"a":{"account":"3","season_id":0,"tid":171,"title_template":"my title","tag":"daily","watermark":"on","no_disturbance":"off"}});
++    assert!(
++        service
++            .save_groups(&empty, &json!([]), &json!({"a":{"tid":0}}))
++            .await
++            .is_err()
++    );
++    let single = service
++        .save_groups(&empty, &json!([]), &choice)
++        .await
++        .unwrap();
++    assert!(
++        service
++            .save_groups(&empty, &original, &json!({}))
++            .await
++            .is_err()
++    );
++    let catalog = service
++        .save_groups(&single, &original, &json!({}))
++        .await
++        .unwrap();
++    let previous = &catalog["groups"];
++    assert!(
++        service
++            .save_groups(&catalog, previous, &choice)
++            .await
++            .is_err()
++    );
++    let first = service
++        .resolve_group(raw.clone(), "a", "same")
++        .await
++        .unwrap();
++    assert_eq!(first["account"], "2");
++    assert_eq!(first["watermark"], "off");
++    assert!(first["title_template"].is_null());
++    assert_eq!(
++        service.resolve_group(json!({}), "a", "same").await.unwrap()["account"],
++        "2"
++    );
++    assert_eq!(
++        service
++            .resolve_group(raw.clone(), "b", "same")
++            .await
++            .unwrap()["account"],
++        V::Null
++    );
++    let mut conflict = previous.clone();
++    conflict
++        .as_array_mut()
++        .unwrap()
++        .push(json!({"name":"beta","members":["a"]}));
++    assert!(
++        service
++            .save_groups(&catalog, &conflict, &json!({}))
++            .await
++            .is_err()
++    );
++    let mut changed = previous.clone();
++    changed[0]["name"] = json!("renamed");
++    service
++        .save_groups(&catalog, &changed, &json!({}))
++        .await
++        .unwrap();
++    sqlx::query("UPDATE streamers SET name='updated' WHERE id='a'")
++        .execute(&pool)
++        .await
++        .unwrap();
++    let current = service
++        .resolve_group(raw.clone(), "a", "updated")
++        .await
++        .unwrap();
++    assert_eq!(current["group_key"], first["group_key"]);
++    assert_eq!(current["streamer_tags"], "updated");
++    assert_eq!(current["group_name"], "renamed");
++    let updated = service.group_catalog().await.unwrap();
++    changed[0]["members"] = json!([]);
++    service
++        .save_groups(&updated, &changed, &json!({}))
++        .await
++        .unwrap();
++    let personal = service.resolve_group(raw, "a", "updated").await.unwrap();
++    assert!(personal["cookie_path"].is_null());
++    assert_eq!(personal["account"], "3");
++    for (key, value) in choice["a"].as_object().unwrap() {
++        assert_eq!(&personal[key], value);
++    }
++    assert!(personal["group_key"].is_null());
++    let previous = service.group_catalog().await.unwrap();
++    let reset = service
++        .save_groups(&previous, &changed, &json!({"a":{"tag":"solo"}}))
++        .await
++        .unwrap();
++    assert_eq!(reset["bindings"]["a"], json!({"tag":"solo"}));
++    sqlx::query("DELETE FROM streamers WHERE id='a'")
++        .execute(&pool)
++        .await
++        .unwrap();
++    let counts:(i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM bili_upload_groups),(SELECT count(*) FROM bili_upload_group_members)").fetch_one(&pool).await.unwrap();
++    assert_eq!(counts, (1, 0));
++    assert!(
++        sqlx::query("PRAGMA foreign_key_check")
++            .fetch_all(&pool)
++            .await
++            .unwrap()
++            .is_empty()
++    );
++}
++
++fn test_service(pool: SqlitePool) -> Biliup {
++    let profiles =
++        srec_sqlite::repositories::CredentialProfileRepository::new(pool.clone(), pool.clone());
++    Biliup::new(Some(pool), None, Some(Arc::new(profiles)))
++}
++
++fn test_login(id: i64) -> V {
++    json!({"token_info":{"mid":id,"access_token":"access","refresh_token":"refresh"},"cookie_info":{"cookies":[
++        {"name":"DedeUserID","value":id.to_string()},
++        {"name":"SESSDATA","value":"test"},
++        {"name":"bili_jct","value":"test"}
++    ]}})
++}
++
++#[tokio::test]
++async fn accounts_require_confirmation_and_follow_native_profile_changes() {
++    use std::fs;
++    let pool = srec_sqlite::init_pool_with_size("sqlite::memory:", 1)
++        .await
++        .unwrap();
++    srec_sqlite::run_migrations(&pool).await.unwrap();
++    let tmp = tempfile::tempdir().unwrap();
++    let mut service = test_service(pool);
++    service.account_dir = tmp.path().join("config");
++    assert_eq!(service.accounts().await.unwrap(), json!([]));
++    let dir = &service.account_dir;
++    fs::create_dir_all(dir).unwrap();
++    let external = tmp.path().join("outside.json");
++    fs::write(&external, test_login(8).to_string()).unwrap();
++    #[cfg(unix)]
++    std::os::unix::fs::symlink(&external, dir.join("link.json")).unwrap();
++    fs::write(dir.join("bad.json"), "bad").unwrap();
++    fs::create_dir(dir.join("biliup")).unwrap();
++    fs::write(dir.join("biliup/ignored.json"), test_login(9).to_string()).unwrap();
++    let mut mismatched = test_login(4);
++    mismatched["token_info"]["mid"] = json!(5);
++    fs::write(dir.join("wrong.json"), mismatched.to_string()).unwrap();
++    let file = dir.join("demo.json");
++    fs::write(&file, test_login(7).to_string()).unwrap();
++    assert!(
++        service
++            .import_cookie_file("8", &test_login(7))
++            .await
++            .is_err()
++    );
++    let mut incomplete = test_login(7);
++    incomplete["token_info"]["refresh_token"] = V::Null;
++    assert!(service.import_cookie_file("7", &incomplete).await.is_err());
++    let found = service.scan_accounts().await.unwrap();
++    assert_eq!(found.as_array().unwrap().len(), 1);
++    assert_eq!(found[0]["file"], "demo.json");
++    assert_eq!(found[0]["uid"], "7");
++    assert_eq!(found[0]["existing"], false);
++    assert!(!found.to_string().contains("SESSDATA"));
++    assert_eq!(service.accounts().await.unwrap(), json!([]));
++    let fingerprint = found[0]["fingerprint"].as_str().unwrap();
++    let mut replacement = test_login(7);
++    replacement["token_info"]["access_token"] = json!("changed");
++    fs::write(&file, replacement.to_string()).unwrap();
++    assert!(service.import_account("7", fingerprint).await.is_err());
++    assert_eq!(service.accounts().await.unwrap(), json!([]));
++    service
++        .save_profile(&test_login(7), "Verified nickname", true)
++        .await
++        .unwrap();
++    assert_eq!(
++        service.accounts().await.unwrap(),
++        json!([{"uid":"7","name":"Verified nickname"}])
++    );
++    assert!(
++        service
++            .login(&json!({"cookie_path":external,"account":"7"}))
++            .await
++            .is_err()
++    );
++    assert!(service.login(&json!({"account":"8"})).await.is_err());
++    let before = service.group_catalog().await.unwrap();
++    for bad in [
++        json!({"name":"group","members":[],"account":"8"}),
++        json!({"name":"group","members":[],"cookie_path":external}),
++    ] {
++        assert!(
++            service
++                .save_groups(&before, &json!([bad]), &json!({}))
++                .await
++                .is_err()
++        );
++    }
++    fs::remove_file(&file).unwrap();
++    let login = service.login(&json!({"account":"7"})).await.unwrap();
++    assert_eq!(login["token_info"]["mid"], 7);
++    assert_eq!(login["platform"], "BiliTV");
++    let profile_id: String = sqlx::query_scalar(
++        "SELECT id FROM credential_profiles WHERE platform_config_id='platform-bilibili'",
++    )
++    .fetch_one(service.pool().unwrap())
++    .await
++    .unwrap();
++    let repo = service.profiles.as_ref().unwrap();
++    let profile = repo.get(&profile_id).await.unwrap();
++    assert_eq!(profile.refresh_token.as_deref(), Some("refresh"));
++    repo.update(
++        &profile_id,
++        profile.version,
++        Some("Renamed"),
++        None,
++        None,
++        None,
++    )
++    .await
++    .unwrap();
++    assert_eq!(service.accounts().await.unwrap()[0]["name"], "Renamed");
++    let input = ProcessorInput::new(vec![], vec![], "abc", "session");
++    let ctx = ProcessorContext::noop("job");
++    let batch = Batch {
++        input: &input,
++        ctx: &ctx,
++        cfg: json!({"account":"7"}),
++        totals: Default::default(),
++        day: "2026-12-14".into(),
++        title: "test".into(),
++        uid: 7,
++        proxy: ProxyTarget::Direct,
++    };
++    let cli = service.cli_login(&batch).await.unwrap();
++    let stale = service.cli_login(&batch).await.unwrap();
++    let path = cli.path.clone();
++    let mut refreshed: V = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
++    refreshed["token_info"]["access_token"] = json!("renewed");
++    fs::write(&path, refreshed.to_string()).unwrap();
++    service.sync_login(&cli).await.unwrap();
++    drop(cli);
++    assert!(!std::path::Path::new(&path).exists());
++    refreshed["token_info"]["access_token"] = json!("stale");
++    fs::write(&stale.path, refreshed.to_string()).unwrap();
++    assert!(service.sync_login(&stale).await.is_err());
++    assert_eq!(
++        repo.get(&profile_id).await.unwrap().access_token.as_deref(),
++        Some("renewed")
++    );
++    service.forget("7").await.unwrap();
++    assert_eq!(service.accounts().await.unwrap(), json!([]));
++    assert!(service.login(&json!({"account":"7"})).await.is_err());
++    assert!(repo.get(&profile_id).await.unwrap().enabled);
++    assert!(external.exists());
++}
++
++#[cfg(target_os = "linux")]
++mod terminal {
++    use crate::biliup::progress::{self, Totals};
++    use indicatif::{ProgressBar, ProgressStyle};
++    use srec_core::domain::processor::{JobPhase, ProgressKind, ProgressReporter};
++    use srec_processors::{JobLogSink, ProcessorContext};
++    use std::{io::IsTerminal, time::Duration};
++    use tokio::{process::Command, sync::mpsc, time::timeout};
++
++    #[test]
++    fn render_cli_bar() {
++        if std::env::var_os("SREC_TEST_TERMINAL").is_none() {
++            return;
++        }
++        assert!(std::io::stderr().is_terminal());
++        let pb = ProgressBar::new(4 * 1024 * 1024);
++        pb.set_style(ProgressStyle::default_bar().template("{spinner:.green} [{elapsed_precise}] [{wide_bar:.cyan/blue}] {bytes}/{total_bytes} ({bytes_per_sec}, {eta})").unwrap());
++        eprintln!("sensitive-login-test");
++        for _ in 0..4 {
++            std::thread::sleep(Duration::from_millis(400));
++            pb.inc(1024 * 1024);
++        }
++        pb.finish_and_clear();
++        eprintln!("Upload completed: synthetic.mp4 => cost 1.6s");
++        println!("bvid: BV1aaaaaaaaa");
++    }
++
++    #[tokio::test]
++    async fn progress_reaches_job_before_process_exits() {
++        let (tx, mut rx) = mpsc::channel(16);
++        let (logs, mut entries) = mpsc::channel(16);
++        let ctx = ProcessorContext::new(
++            "job",
++            ProgressReporter::new("job", tx),
++            JobLogSink::new(logs, Default::default()),
++            Default::default(),
++        );
++        let mut cmd = Command::new(std::env::current_exe().unwrap());
++        cmd.args(["--nocapture", "terminal::render_cli_bar"])
++            .env("SREC_TEST_TERMINAL", "1");
++        let total = Totals {
++            files: 2,
++            finished: 1,
++            confirmed: 4 * 1024 * 1024,
++            current: 4 * 1024 * 1024,
++            bytes: 8 * 1024 * 1024,
++        };
++        let run = progress::run(&mut cmd, &ctx, "dir/synthetic.mp4", &total);
++        tokio::pin!(run);
++        let live = tokio::select! {
++            result=&mut run=>panic!("expected progress before exit: {result:?}"),
++            sample=timeout(Duration::from_secs(8),rx.recv())=>sample.unwrap().unwrap().snapshot,
++        };
++        println!("live snapshot: {live:?}");
++        assert_eq!(live.kind, ProgressKind::Biliup);
++        assert_eq!(live.current_file.as_deref(), Some("synthetic.mp4"));
++        assert_eq!(live.files_done, Some(1));
++        assert!(live.percent.is_some_and(|v| v > 50. && v < 100.));
++        let (ok, log) = timeout(Duration::from_secs(8), run).await.unwrap().unwrap();
++        assert!(ok.success() && log.contains("BV1aaaaaaaaa"), "{log}");
++        let mut speed = live.speed_bytes_per_sec.unwrap_or_default();
++        let mut finalizing = false;
++        while let Ok(update) = rx.try_recv() {
++            let s = update.snapshot;
++            println!("update: {s:?}");
++            assert!(s.percent.unwrap() < 100.);
++            speed = speed.max(s.speed_bytes_per_sec.unwrap_or_default());
++            finalizing |= matches!(s.phase, Some(JobPhase::Finalizing));
++        }
++        assert!(speed > 0. && finalizing);
++        while let Ok(entry) = entries.try_recv() {
++            assert!(!entry.message.contains("sensitive-login-test"));
++        }
++    }
++
++    #[tokio::test]
++    async fn cancelling_a_silent_upload_does_not_wait_for_eof() {
++        let ctx = ProcessorContext::noop("job");
++        let mut cmd = Command::new("sleep");
++        cmd.arg("30");
++        let cancel = async {
++            tokio::time::sleep(Duration::from_millis(80)).await;
++            ctx.cancellation_token.cancel();
++        };
++        let total = Totals::default();
++        let run = progress::run(&mut cmd, &ctx, "test", &total);
++        let (result, ()) = timeout(Duration::from_secs(3), async { tokio::join!(run, cancel) })
++            .await
++            .unwrap();
++        assert!(result.unwrap_err().to_string().contains("cancelled"));
++    }
++}
++
++#[cfg(target_os = "linux")]
++#[tokio::test]
++async fn batch_preserves_cli_log_and_progress_across_append_and_skip() {
++    use srec_core::domain::processor::ProgressReporter;
++    use std::{fs, os::unix::fs::PermissionsExt};
++    use tokio::sync::mpsc;
++
++    let tmp = tempfile::tempdir().unwrap();
++    let exe = tmp.path().join("biliup");
++    fs::write(
++        &exe,
++        r#"#!/bin/sh
++set -eu
++test -t 2
++printf '\033[2K\r[00:00:03] [====] 2.00 MiB/4.00 MiB (1.00 MiB/s, 2s)\r' >&2
++echo 'Upload completed: sample => cost 4.00s, 1.00 MB/s.' >&2
++echo '{"code":0,"data":{"bvid":"BV1aaaaaaaaa"}}'
++"#,
++    )
++    .unwrap();
++    fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
++    let cookie = tmp
++        .path()
++        .join("fixture.json")
++        .to_string_lossy()
++        .to_string();
++    fs::write(&cookie, test_login(42).to_string()).unwrap();
++    let inputs = ["a.flv", "b.flv"].map(|f| {
++        let path = tmp.path().join(f);
++        fs::File::create(&path)
++            .unwrap()
++            .set_len(4 * 1024 * 1024)
++            .unwrap();
++        path.to_string_lossy().into_owned()
++    });
++    let input = ProcessorInput::new(inputs.to_vec(), vec![], "a", "session-test")
++        .with_streamer_name("主播");
++    let (tx, mut updates) = mpsc::channel(64);
++    let (log_tx, mut logs) = mpsc::channel(128);
++    let ctx = ProcessorContext::new(
++        "job",
++        ProgressReporter::new("job", tx),
++        srec_processors::JobLogSink::new(log_tx, Default::default()),
++        Default::default(),
++    );
++    let pool = srec_sqlite::init_pool_with_size("sqlite::memory:", 1)
++        .await
++        .unwrap();
++    srec_sqlite::run_migrations(&pool).await.unwrap();
++    let mut service = test_service(pool);
++    service.account_dir = tmp.path().to_owned();
++    service
++        .save_profile(&test_login(42), "test", false)
++        .await
++        .unwrap();
++    for round in 0..2 {
++        let b = Batch {
++            input: &input,
++            ctx: &ctx,
++            cfg: json!({"binary_path":exe,"account":"42","cover":"none","group_name":"测试组","group_key":"g","streamer_tags":"主播"}),
++            day: "2026-12-14".into(),
++            title: "测试标题".into(),
++            uid: 42,
++            proxy: ProxyTarget::Direct,
++            totals: Default::default(),
++        };
++        let result = tokio::time::timeout(
++            std::time::Duration::from_secs(10),
++            service.process_batch(b, Instant::now()),
++        )
++        .await
++        .unwrap()
++        .unwrap();
++        assert_eq!(result.uploads.len(), 2);
++        let mut percents = vec![];
++        while let Ok(item) = updates.try_recv() {
++            let s = item.snapshot;
++            if let Some(rate) = s.speed_bytes_per_sec {
++                assert_eq!(rate, 1048576.);
++                assert_eq!(
++                    s.eta_secs,
++                    Some(if s.files_done == Some(0) { 6. } else { 2. })
++                );
++                percents.push(s.percent.unwrap());
++            }
++            if s.percent == Some(100.) {
++                assert_eq!(s.files_done, Some(2));
++            }
++        }
++        if round == 0 {
++            assert_eq!(percents, [25., 75.]);
++        } else {
++            assert!(percents.is_empty());
++        }
++    }
++    let mut lines = vec![];
++    while let Ok(entry) = logs.try_recv() {
++        println!("{}", entry.message);
++        lines.push(entry.message);
++    }
++    let log = lines.join("\n");
++    for expected in [
++        "会话=session-test",
++        "首投 1/",
++        "追加 1/",
++        "执行命令:",
++        "首投成功：返回 BVID=",
++        "追加成功：返回 BVID=",
++        "上传汇总: 成功=2 失败=0 跳过=0",
++        "上传汇总: 成功=0 失败=0 跳过=2",
++        "清屏=BV1aaaaaaaaa, 弹幕=无",
++    ] {
++        assert!(log.contains(expected), "{expected}");
++    }
++}
+diff --git a/rust-srec/crates/srec-pipeline/src/job_queue.rs b/rust-srec/crates/srec-pipeline/src/job_queue.rs
+index b361e941fa754361d447c6ac8ef5d50e637eb306..7556bc64bada32bc67a2db12147501dcb82eb001 100644
+--- a/rust-srec/crates/srec-pipeline/src/job_queue.rs
++++ b/rust-srec/crates/srec-pipeline/src/job_queue.rs
+@@ -52,6 +52,12 @@ pub(crate) fn upload_kind_for_job_type(job_type: &str) -> Option<&'static str> {
+     if jt == "rclone" || jt.starts_with("rclone_") || jt == "upload" || jt.starts_with("upload_") {
+         return Some("rclone");
+     }
++    if jt == "biliup" || jt.starts_with("biliup_") {
++        return Some("biliup");
++    }
++    if jt == "baidupcs_cleanup" {
++        return None;
++    }
+     if jt == "baidupcs" || jt.starts_with("baidupcs_") {
+         return Some("baidupcs");
+     }
+diff --git a/rust-srec/crates/srec-pipeline/src/job_queue/logs_progress.rs b/rust-srec/crates/srec-pipeline/src/job_queue/logs_progress.rs
+index 011b3ab414f491cd8df2c9cf82bbaaf4ebcc1d13..e6a534ca847d68e72e8010b9da2ca4dc3a755d16 100644
+--- a/rust-srec/crates/srec-pipeline/src/job_queue/logs_progress.rs
++++ b/rust-srec/crates/srec-pipeline/src/job_queue/logs_progress.rs
+@@ -1007,6 +1007,7 @@ pub(super) fn spawn_progress_aggregator(
+                             ProgressKind::Rclone
+                                 | ProgressKind::Rship
+                                 | ProgressKind::BaiduPcs
++                                | ProgressKind::Biliup
+                                 | ProgressKind::AliyunPan
+                                 | ProgressKind::CloudDrive2
+                         );
+diff --git a/rust-srec/crates/srec-pipeline/src/job_queue/tests.rs b/rust-srec/crates/srec-pipeline/src/job_queue/tests.rs
+index 20605ac40ca826390c6c161185ec69a6eea4922a..de2e6026008ecdc3b3f44ea357c69543b074fa71 100644
+--- a/rust-srec/crates/srec-pipeline/src/job_queue/tests.rs
++++ b/rust-srec/crates/srec-pipeline/src/job_queue/tests.rs
+@@ -321,6 +321,7 @@ fn test_upload_kind_for_job_type() {
+     assert_eq!(upload_kind_for_job_type("rclone_default"), Some("rclone"));
+     assert_eq!(upload_kind_for_job_type("upload"), Some("rclone"));
+     assert_eq!(upload_kind_for_job_type("upload_gdrive"), Some("rclone"));
++    assert_eq!(upload_kind_for_job_type("baidupcs_cleanup"), None);
+     assert_eq!(upload_kind_for_job_type("baidupcs"), Some("baidupcs"));
+     assert_eq!(upload_kind_for_job_type("BaiduPCS"), Some("baidupcs"));
+     assert_eq!(
+@@ -1172,7 +1173,7 @@ async fn long_jobs_reach_the_socket_after_the_long_job_delay() {
+     }
+ }
+ 
+-/// Live upload progress, rclone's and BaiduPCS's, is published while the
++/// Live upload progress, from multiple services, is published while the
+ /// queued-uploads count waits for a database connection, and the count
+ /// follows once one is free.
+ #[tokio::test]
+@@ -1202,6 +1203,7 @@ async fn progress_flows_while_the_queued_upload_count_waits_for_the_database() {
+     for (job_id, kind) in [
+         ("job-1", ProgressKind::Rclone),
+         ("job-2", ProgressKind::BaiduPcs),
++        ("job-3", ProgressKind::Biliup),
+     ] {
+         queue
+             .cancellation_tokens
+@@ -1212,9 +1214,9 @@ async fn progress_flows_while_the_queued_upload_count_waits_for_the_database() {
+         queue.progress_reporter(job_id).report(snapshot);
+     }
+ 
+-    // One flush publishes both, in either order.
++    // One flush publishes all three, in any order.
+     let mut published = Vec::new();
+-    for _ in 0..2 {
++    for _ in 0..3 {
+         let envelope = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+             .await
+             .expect("progress is published while the count waits")
+@@ -1232,6 +1234,7 @@ async fn progress_flows_while_the_queued_upload_count_waits_for_the_database() {
+         [
+             ("job-1".to_string(), Some(42.0), Some(4200)),
+             ("job-2".to_string(), Some(42.0), Some(4200)),
++            ("job-3".to_string(), Some(42.0), Some(4200)),
+         ]
+     );
+ 
+diff --git a/rust-srec/crates/srec-pipeline/src/lib.rs b/rust-srec/crates/srec-pipeline/src/lib.rs
+index e32b79e158ef727e6e833d676d755f0905f5a1a3..57ad7be33cbc3bd2426e1974c6a468a0f41fc875 100644
+--- a/rust-srec/crates/srec-pipeline/src/lib.rs
++++ b/rust-srec/crates/srec-pipeline/src/lib.rs
+@@ -9,6 +9,7 @@
+ //! - Download throttling based on queue depth
+ //! - Persisting DAG, job, staged-output, and upload-record state
+ 
++pub mod biliup;
+ mod coordination;
+ mod dag_scheduler;
+ pub mod error;
+diff --git a/rust-srec/crates/srec-pipeline/src/manager/lint.rs b/rust-srec/crates/srec-pipeline/src/manager/lint.rs
+index fa9d88cc03917da4b34686fa1623576a91475a29..f715e83b212eef70566eef230bab16723c961808 100644
+--- a/rust-srec/crates/srec-pipeline/src/manager/lint.rs
++++ b/rust-srec/crates/srec-pipeline/src/manager/lint.rs
+@@ -131,8 +131,9 @@ pub(super) fn effective_produces(
+             .is_some_and(|operation| operation.eq_ignore_ascii_case("move"))
+     };
+     let produces = match processor {
++        "baidupcs_cleanup" if flag("passthrough") == Some(false) => Produces::Nothing,
+         "rclone" | "upload" | "rship" if operation_is_move() => Produces::Nothing,
+-        "baidupcs" | "aliyunpan" | "clouddrive2"
++        "baidupcs" | "biliup" | "aliyunpan" | "clouddrive2"
+             if flag("remove_source_after_upload") == Some(true) =>
+         {
+             Produces::Nothing
+diff --git a/rust-srec/crates/srec-pipeline/src/manager/preview.rs b/rust-srec/crates/srec-pipeline/src/manager/preview.rs
+index baa38ba4ea31e1b54fe156f234eb5309d5f32a6f..57614120dbdaad13504f3b41243bcfcd01b11cab 100644
+--- a/rust-srec/crates/srec-pipeline/src/manager/preview.rs
++++ b/rust-srec/crates/srec-pipeline/src/manager/preview.rs
+@@ -406,6 +406,7 @@ fn step_destination(
+         "rship" | "baidupcs" | "aliyunpan" | "clouddrive2" => {
+             config_str(config, "destination_root").map(str::to_owned)
+         }
++        "biliup" => Some("Bilibili".into()),
+         "copy_move" => config_str(config, "destination").map(str::to_owned),
+         _ => None,
+     }?;
+@@ -423,7 +424,7 @@ fn step_removes_local(processor: &str, config: &serde_json::Value) -> bool {
+         "copy_move" | "rclone" | "rship" => {
+             config_str(config, "operation").is_some_and(|op| op.eq_ignore_ascii_case("move"))
+         }
+-        "baidupcs" | "aliyunpan" | "clouddrive2" => {
++        "baidupcs" | "biliup" | "aliyunpan" | "clouddrive2" => {
+             config_bool(config, "remove_source_after_upload") == Some(true)
+         }
+         "remux" | "merge" | "metadata" => {
+@@ -580,6 +581,13 @@ impl<'a> Simulator<'a> {
+ 
+             let received = self.collect_step_inputs(step, plan, root_inputs, &step_outputs);
+ 
++            if proc_name == "baidupcs_cleanup" {
++                acc.run_count += 1;
++                if config_bool(&step.config, "passthrough") != Some(false) {
++                    step_outputs[i] = received;
++                }
++                continue;
++            }
+             // Opaque custom commands (`execute`) still run with empty inputs after `delete` or move.
+             if !contract.checked {
+                 acc.uncertain = true;
+@@ -789,7 +797,7 @@ impl<'a> Simulator<'a> {
+                     }
+                 }
+             }
+-            "rclone" | "rship" | "baidupcs" | "aliyunpan" | "clouddrive2"
++            "rclone" | "rship" | "baidupcs" | "biliup" | "aliyunpan" | "clouddrive2"
+                 if !accepted.is_empty() =>
+             {
+                 acc.run_count += accepted.len();
+@@ -853,8 +861,14 @@ impl<'a> Simulator<'a> {
+             .filter(|&fid| self.pool.get(fid).kind == FileKind::Subtitle)
+             .collect();
+         let mut used_subs = HashSet::new();
+-        let configured_ext =
+-            config_str(&step.config, "output_extension").map(str::to_ascii_lowercase);
++        let configured_ext = config_str(&step.config, "output_extension")
++            .filter(|ext| *ext != "source")
++            .map(str::to_ascii_lowercase);
++        let suffix = step
++            .config
++            .get("output_suffix")
++            .and_then(serde_json::Value::as_str)
++            .unwrap_or("_burnin");
+         let delete_videos =
+             config_bool(&step.config, "delete_source_videos_on_success") == Some(true);
+         let delete_ass = config_bool(&step.config, "delete_source_ass_on_success") == Some(true);
+@@ -887,8 +901,13 @@ impl<'a> Simulator<'a> {
+                         src.ext.clone()
+                     }
+                 });
++                let suffix = if suffix.is_empty() && out_ext.eq_ignore_ascii_case(&src.ext) {
++                    "_burnin"
++                } else {
++                    suffix
++                };
+                 produced.push(self.pool.insert(
+-                    format!("{}_burnin", src.stem),
++                    format!("{}{suffix}", src.stem),
+                     FileKind::Video,
+                     out_ext,
+                 ));
+diff --git a/rust-srec/crates/srec-sqlite/src/biliup.sql b/rust-srec/crates/srec-sqlite/src/biliup.sql
+new file mode 100644
+index 0000000000000000000000000000000000000000..7862fcb2aa5733d277b5432aa422da004d344f89
+--- /dev/null
++++ b/rust-srec/crates/srec-sqlite/src/biliup.sql
+@@ -0,0 +1,24 @@
++CREATE TABLE IF NOT EXISTS bili_accounts (
++  uid INTEGER PRIMARY KEY, name TEXT NOT NULL, cookie_path TEXT NOT NULL
++);
++CREATE TABLE IF NOT EXISTS bili_submissions (
++  article TEXT PRIMARY KEY, uid INTEGER NOT NULL, group_name TEXT NOT NULL,
++  day TEXT NOT NULL, version TEXT NOT NULL, bvid TEXT, cookie_path TEXT NOT NULL,
++  proxy_route TEXT NOT NULL
++);
++CREATE TABLE IF NOT EXISTS bili_submission_parts (
++  article TEXT NOT NULL REFERENCES bili_submissions(article) ON DELETE CASCADE,
++  session_id TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL,
++  status TEXT NOT NULL CHECK(status IN ('inflight','done','unknown','retry')),
++  updated_at INTEGER NOT NULL,
++  PRIMARY KEY(article,session_id,path)
++);
++CREATE INDEX IF NOT EXISTS bili_parts_session ON bili_submission_parts(session_id);
++CREATE TABLE IF NOT EXISTS bili_season_tasks (
++  article TEXT PRIMARY KEY REFERENCES bili_submissions(article) ON DELETE CASCADE,
++  season_id INTEGER NOT NULL, status TEXT NOT NULL, error TEXT
++);
++INSERT OR IGNORE INTO job_presets
++  (id,name,description,category,processor,config,created_at,updated_at)
++VALUES ('preset-default-upload-biliup','biliup_upload','Submit recordings to Bilibili and append parts by recording date.',
++ 'upload','biliup','{"mode":"group_day","version":"auto","tid":171,"copyright":1,"line":"txa","limit":20,"submit":"web","timezone":"Asia/Shanghai","cover":"auto","watermark":"off"}',unixepoch('now')*1000,unixepoch('now')*1000);
+diff --git a/rust-srec/crates/srec-sqlite/src/lib.rs b/rust-srec/crates/srec-sqlite/src/lib.rs
+index 5f958a88cd9d23ec854fe6ade7734d6b3e01bea0..027672b276f54163ce8c249c0011b99e3377a584 100644
+--- a/rust-srec/crates/srec-sqlite/src/lib.rs
++++ b/rust-srec/crates/srec-sqlite/src/lib.rs
+@@ -3,6 +3,7 @@
+ //! This module provides the persistence layer using SQLite with sqlx.
+ //! It includes connection pool management, models, and repositories.
+ 
++mod cdn_schema;
+ pub mod committed_writer;
+ pub mod error;
+ pub mod filter_store;
+@@ -288,10 +289,53 @@ pub async fn run_migrations(pool: &DbPool) -> crate::DbResult<()> {
+     tracing::info!("Running database migrations...");
+ 
+     prepare_fresh_database(pool).await?;
++    cdn_schema::adopt_legacy_hosts(pool).await?;
+     sqlx::migrate!("../../migrations")
+         .run(pool)
+         .await
+         .map_err(sqlx::Error::from)?;
++    cdn_schema::ensure_table(pool).await?;
++    // Older installations keyed opt-in re-login material by the directory
++    // registered for a UID. Do not guess the owner of unregistered credentials.
++    if sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='baidu_backup_accounts')")
++        .fetch_one(pool).await? {
++        sqlx::query("UPDATE OR IGNORE tool_credentials AS t SET account_key='baidupcs:uid:' || a.uid
++            FROM baidu_backup_accounts AS a WHERE t.tool='baidupcs' AND t.account_key=a.config_dir
++              AND a.uid<>'' AND a.uid NOT GLOB '*[^0-9]*' AND t.account_key NOT LIKE 'baidupcs:uid:%'")
++            .execute(pool).await?;
++    }
++    sqlx::raw_sql(include_str!("biliup.sql"))
++        .execute(pool)
++        .await?;
++    sqlx::query(
++        r#"INSERT OR IGNORE INTO job_presets
++           (id, name, description, category, processor, config, created_at, updated_at)
++           VALUES ('preset-default-baidupcs-cleanup', 'baidupcs_cleanup',
++                   'Remove the oldest recording dates from Baidu Netdisk. Preview before deleting.',
++                   'cleanup', 'baidupcs_cleanup',
++                   '{"remote_dir":"/rust-srec/{streamer}/","keep_days":7,"max_delete_days":3,"dry_run":true,"passthrough":true}',
++                   unixepoch('now') * 1000, unixepoch('now') * 1000)"#,
++    ).execute(pool).await?;
++
++    // The built-in x264 preset is seeded by an upstream migration. Keep its
++    // checksum intact and use the saved mode to respect later user edits.
++    sqlx::query(
++        r#"UPDATE job_presets SET
++             config = json_set(config,
++                '$.rate_control', 'source', '$.max_bitrate_kbps', 21000,
++                '$.encoder_threads', 13, '$.preset', 'superfast',
++                '$.output_extension', 'mp4', '$.output_suffix', '',
++                '$.passthrough_inputs', json('true'),
++                '$.exclude_ass_from_passthrough', json('false')),
++             updated_at = unixepoch('now') * 1000
++           WHERE id = 'preset-default-ass-burnin' AND processor = 'ass_burnin'
++             AND json_valid(config) AND json_type(config) = 'object'
++             AND json_type(config, '$.rate_control') IS NULL
++             AND coalesce(json_extract(config, '$.video_codec'), 'libx264') = 'libx264'
++             AND coalesce(json_extract(config, '$.video_bitrate'), '') = ''"#,
++    )
++    .execute(pool)
++    .await?;
+ 
+     #[cfg(any(test, feature = "test-support"))]
+     if publish_template {
+@@ -659,6 +703,169 @@ mod tests {
+         tx.commit().await.unwrap();
+     }
+ 
++    #[tokio::test]
++    async fn upgrade_preserves_streamer_account_and_cascades_settings() {
++        let pool = init_pool_with_size("sqlite::memory:", 1).await.unwrap();
++        sqlx::migrate!("../../migrations")
++            .run_to(20261215100000, &pool)
++            .await
++            .unwrap();
++        sqlx::raw_sql("INSERT INTO streamers(id,name,url,platform_config_id,state) VALUES ('a','alice','https://www.huya.com/a','platform-huya','NOT_LIVE'); INSERT INTO bili_streamer_accounts(streamer_id,account) VALUES('a','123');").execute(&pool).await.unwrap();
++        run_migrations(&pool).await.unwrap();
++        let uid:String=sqlx::query_scalar("SELECT json_extract(config,'$.account') FROM bili_streamer_settings WHERE streamer_id='a'").fetch_one(&pool).await.unwrap();
++        assert_eq!(uid, "123");
++        sqlx::query("DELETE FROM streamers WHERE id='a'")
++            .execute(&pool)
++            .await
++            .unwrap();
++        assert_eq!(
++            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM bili_streamer_settings")
++                .fetch_one(&pool)
++                .await
++                .unwrap(),
++            0
++        );
++        assert!(
++            sqlx::query("PRAGMA foreign_key_check")
++                .fetch_all(&pool)
++                .await
++                .unwrap()
++                .is_empty()
++        );
++    }
++
++    #[tokio::test]
++    async fn global_groups_require_review_for_conflicting_accounts() {
++        let pool = init_pool_with_size("sqlite::memory:", 1).await.unwrap();
++        sqlx::migrate!("../../migrations")
++            .run_to(20261214183000, &pool)
++            .await
++            .unwrap();
++        sqlx::raw_sql(r#"INSERT INTO streamers(id,name,url,platform_config_id,state) VALUES ('a','alice','https://www.huya.com/a','platform-huya','NOT_LIVE');
++        INSERT INTO job_presets(id,name,processor,config) VALUES ('p','p','biliup','{}'),('q','q','biliup','{}');
++        INSERT INTO bili_upload_groups VALUES ('g','p','channel','{}'),('h','q','channel','{}');
++        INSERT INTO bili_upload_group_members VALUES ('p','g','a'),('q','h','a');"#).execute(&pool).await.unwrap();
++        run_migrations(&pool).await.unwrap();
++        sqlx::query("DELETE FROM job_presets WHERE id IN ('p','q')")
++            .execute(&pool)
++            .await
++            .unwrap();
++        let counts:(i64,i64)=sqlx::query_as("SELECT count(DISTINCT name),(SELECT count(*) FROM bili_upload_group_members) FROM bili_upload_groups WHERE json_extract(config,'$.unresolved[0]')='alice'").fetch_one(&pool).await.unwrap();
++        assert_eq!(counts, (2, 0));
++        assert!(
++            sqlx::query("PRAGMA foreign_key_check")
++                .fetch_all(&pool)
++                .await
++                .unwrap()
++                .is_empty()
++        );
++    }
++
++    #[tokio::test]
++    async fn biliup_migration_links_only_unambiguous_streamers() {
++        let pool = init_pool_with_size("sqlite::memory:", 1).await.unwrap();
++        let migrations = sqlx::migrate!("../../migrations");
++        migrations.run_to(20261210120000, &pool).await.unwrap();
++        sqlx::raw_sql(r#"INSERT INTO streamers(id,name,url,platform_config_id,state) VALUES
++            ('one','first','https://www.huya.com/1','platform-huya','NOT_LIVE'),
++            ('two','same','https://www.huya.com/2','platform-huya','NOT_LIVE'),
++            ('three','same','https://www.huya.com/3','platform-huya','NOT_LIVE');
++            INSERT INTO job_presets(id,name,processor,config) VALUES('test','test','biliup',
++            '{"tid":171,"groups":[{"name":"group","account":"42","members":["first","same","missing"]}]}');"#)
++            .execute(&pool).await.unwrap();
++        run_migrations(&pool).await.unwrap();
++        let data:(String,String,String)=sqlx::query_as("SELECT m.streamer_id,g.config,p.config FROM bili_upload_groups g JOIN bili_upload_group_members m ON g.id=m.group_id JOIN job_presets p ON p.id='test'").fetch_one(&pool).await.unwrap();
++        assert_eq!(data.0, "one");
++        assert_eq!(
++            serde_json::from_str::<serde_json::Value>(&data.1).unwrap(),
++            serde_json::json!({"account":"42","unresolved":["same","missing"]})
++        );
++        assert_eq!(data.2, r#"{"tid":171}"#);
++        assert!(
++            sqlx::query("PRAGMA foreign_key_check")
++                .fetch_all(&pool)
++                .await
++                .unwrap()
++                .is_empty()
++        );
++    }
++
++    #[tokio::test]
++    async fn biliup_upgrade_preserves_legacy_and_preset() {
++        let pool = init_pool_with_size("sqlite::memory:", 1).await.unwrap();
++        sqlx::migrate!("../../migrations").run(&pool).await.unwrap();
++        sqlx::raw_sql(
++            "ALTER TABLE live_sessions ADD COLUMN bvid TEXT;
++          ALTER TABLE live_sessions ADD COLUMN bvid_danmu TEXT;
++          INSERT INTO live_sessions(id,start_time,bvid) VALUES ('old',123,'BV1aaaaaaaaa');",
++        )
++        .execute(&pool)
++        .await
++        .unwrap();
++        run_migrations(&pool).await.unwrap();
++        sqlx::query("UPDATE job_presets SET config=json_set(config,'$.account','123') WHERE id='preset-default-upload-biliup'")
++          .execute(&pool).await.unwrap();
++        run_migrations(&pool).await.unwrap();
++        let result:(String,String)=sqlx::query_as("SELECT bvid,json_extract(config,'$.account') FROM live_sessions,job_presets WHERE live_sessions.id='old' AND job_presets.id='preset-default-upload-biliup'").fetch_one(&pool).await.unwrap();
++        assert_eq!(result, ("BV1aaaaaaaaa".into(), "123".into()));
++    }
++
++    #[tokio::test]
++    async fn baidupcs_cleanup_seed_keeps_account_settings_on_restart() {
++        let pool = init_pool_with_size("sqlite::memory:", 1).await.unwrap();
++        run_migrations(&pool).await.unwrap();
++        sqlx::raw_sql("CREATE TABLE baidu_backup_accounts(uid TEXT PRIMARY KEY,name TEXT,config_dir TEXT UNIQUE);
++            INSERT INTO baidu_backup_accounts VALUES('42','account','/accounts/b');
++            INSERT INTO tool_credentials VALUES ('baidupcs','/accounts/b','{}',0,0),('baidupcs','/other','{}',0,0);")
++            .execute(&pool).await.unwrap();
++        let read = "SELECT config FROM job_presets WHERE id = 'preset-default-baidupcs-cleanup'";
++        let raw: String = sqlx::query_scalar(read).fetch_one(&pool).await.unwrap();
++        let mut config: serde_json::Value = serde_json::from_str(&raw).unwrap();
++        assert_eq!(config["dry_run"], true);
++        config["config_dir"] = "/accounts/b".into();
++        config["keep_days"] = 15.into();
++        sqlx::query("UPDATE job_presets SET config=? WHERE id='preset-default-baidupcs-cleanup'")
++            .bind(config.to_string())
++            .execute(&pool)
++            .await
++            .unwrap();
++        run_migrations(&pool).await.unwrap();
++        let keys: Vec<String> = sqlx::query_scalar(
++            "SELECT account_key FROM tool_credentials WHERE tool='baidupcs' ORDER BY account_key",
++        )
++        .fetch_all(&pool)
++        .await
++        .unwrap();
++        assert_eq!(keys, ["/other", "baidupcs:uid:42"]);
++        let stored: String = sqlx::query_scalar(read).fetch_one(&pool).await.unwrap();
++        assert_eq!(stored, config.to_string());
++    }
++
++    #[tokio::test]
++    async fn burnin_preset_upgrade_keeps_fonts_and_later_edits() {
++        let pool = init_pool_with_size("sqlite::memory:", 1).await.unwrap();
++        sqlx::migrate!("../../migrations").run(&pool).await.unwrap();
++        sqlx::query("UPDATE job_presets SET config = json_set(config, '$.fonts_dir', '/fonts') WHERE id = 'preset-default-ass-burnin'")
++            .execute(&pool).await.unwrap();
++        let read = "SELECT config FROM job_presets WHERE id = 'preset-default-ass-burnin'";
++        run_migrations(&pool).await.unwrap();
++        let raw: String = sqlx::query_scalar(read).fetch_one(&pool).await.unwrap();
++        let mut config: serde_json::Value = serde_json::from_str(&raw).unwrap();
++        assert_eq!(config["rate_control"], "source");
++        assert_eq!(config["fonts_dir"], "/fonts");
++        assert_eq!(config["output_suffix"], "");
++        config["rate_control"] = serde_json::json!("quality");
++        config["output_suffix"] = serde_json::json!("_my_video");
++        sqlx::query("UPDATE job_presets SET config = ? WHERE id = 'preset-default-ass-burnin'")
++            .bind(config.to_string())
++            .execute(&pool)
++            .await
++            .unwrap();
++        run_migrations(&pool).await.unwrap();
++        let saved: String = sqlx::query_scalar(read).fetch_one(&pool).await.unwrap();
++        assert_eq!(saved, config.to_string());
++    }
++
+     /// A pool migrated up to, excluding, `version`, plus the full migrator to
+     /// apply the rest. Panics unless at least one migration remains, or when
+     /// the embedded migrations differ from the files in `migrations/`.
+@@ -692,6 +899,111 @@ mod tests {
+         (pool, full)
+     }
+ 
++    #[tokio::test]
++    async fn cdn_hosts_migration_preserves_upstream_recording_sessions() {
++        use sqlx::migrate::{Migration, MigrationType};
++
++        const NOTIFICATION_PROXY: i64 = 20_261_121_120_000;
++        const LEGACY_FALLBACK_09: i64 = 20_261_207_120_001;
++        const LEGACY_SQL: &str =
++            "ALTER TABLE live_sessions ADD COLUMN cdn_hosts TEXT NOT NULL DEFAULT '[]';\n";
++
++        for legacy_version in [None, Some(NOTIFICATION_PROXY), Some(LEGACY_FALLBACK_09)] {
++            let pool = if legacy_version == Some(NOTIFICATION_PROXY) {
++                pool_migrated_before(NOTIFICATION_PROXY).await.0
++            } else {
++                let pool = init_pool_with_size("sqlite::memory:", 1).await.unwrap();
++                sqlx::migrate!("../../migrations").run(&pool).await.unwrap();
++                pool
++            };
++
++            sqlx::query("INSERT INTO live_sessions (id, start_time) VALUES ('saved', 0)")
++                .execute(&pool)
++                .await
++                .unwrap();
++            sqlx::query(
++                "INSERT INTO notification_channel (id, name, channel_type, settings)
++                 VALUES ('saved', 'Saved webhook', 'Webhook', '{}')",
++            )
++            .execute(&pool)
++            .await
++            .unwrap();
++
++            if let Some(version) = legacy_version {
++                let migration = Migration::new(
++                    version,
++                    "add session cdn hosts".into(),
++                    MigrationType::Simple,
++                    sqlx::SqlStr::from_static(LEGACY_SQL),
++                    false,
++                );
++                sqlx::query(LEGACY_SQL).execute(&pool).await.unwrap();
++                sqlx::query(
++                    "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time)
++                     VALUES (?, ?, 1, ?, 0)",
++                )
++                .bind(version)
++                .bind(migration.description.as_ref())
++                .bind(migration.checksum.as_ref())
++                .execute(&pool)
++                .await
++                .unwrap();
++                sqlx::query("UPDATE live_sessions SET cdn_hosts = ? WHERE id = 'saved'")
++                    .bind(
++                        r#"["legacy.example.com","try1：legacy.example.com","legacy.example.com"]"#,
++                    )
++                    .execute(&pool)
++                    .await
++                    .unwrap();
++            }
++
++            run_migrations(&pool).await.unwrap();
++            run_migrations(&pool).await.unwrap();
++
++            let hosts: Vec<String> = sqlx::query_scalar(
++                "SELECT host FROM session_cdn_hosts WHERE session_id = 'saved' ORDER BY host",
++            )
++            .fetch_all(&pool)
++            .await
++            .unwrap();
++            let expected = if legacy_version.is_some() {
++                vec!["legacy.example.com", "try1：legacy.example.com"]
++            } else {
++                vec![]
++            };
++            assert_eq!(hosts, expected, "legacy version: {legacy_version:?}");
++            let legacy_column: bool = sqlx::query_scalar(
++                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('live_sessions') WHERE name = 'cdn_hosts')",
++            )
++            .fetch_one(&pool)
++            .await
++            .unwrap();
++            assert!(!legacy_column);
++            let notification: (String, String) = sqlx::query_as(
++                "SELECT name, proxy_route FROM notification_channel WHERE id = 'saved'",
++            )
++            .fetch_one(&pool)
++            .await
++            .unwrap();
++            assert_eq!(notification, ("Saved webhook".into(), "inherit".into()));
++            let violations = sqlx::query("PRAGMA foreign_key_check")
++                .fetch_all(&pool)
++                .await
++                .unwrap();
++            assert!(violations.is_empty());
++
++            sqlx::query("DELETE FROM live_sessions WHERE id = 'saved'")
++                .execute(&pool)
++                .await
++                .unwrap();
++            let remaining_hosts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM session_cdn_hosts")
++                .fetch_one(&pool)
++                .await
++                .unwrap();
++            assert_eq!(remaining_hosts, 0);
++        }
++    }
++
+     #[tokio::test]
+     async fn single_pass_workflow_migration_adds_one_preset_and_yields_to_conflicts() {
+         use crate::models::{DagPipelineDefinition, PipelineStep};
+diff --git a/rust-srec/crates/srec-sqlite/src/models/job_preset.rs b/rust-srec/crates/srec-sqlite/src/models/job_preset.rs
+index dda6ec3bf7604c2f559fd13e104b542a6baeb122..8061463e6559cdb82502683ddeef8245e68563ea 100644
+--- a/rust-srec/crates/srec-sqlite/src/models/job_preset.rs
++++ b/rust-srec/crates/srec-sqlite/src/models/job_preset.rs
+@@ -13,6 +13,8 @@ pub const VALID_PROCESSORS: &[&str] = &[
+     "rclone",
+     "rship",
+     "baidupcs",
++    "baidupcs_cleanup",
++    "biliup",
+     "aliyunpan",
+     "clouddrive2",
+     "thumbnail",
+diff --git a/rust-srec/migrations/20261214183000_bili_upload_groups.sql b/rust-srec/migrations/20261214183000_bili_upload_groups.sql
+new file mode 100644
+index 0000000000000000000000000000000000000000..fc06db7d8741d2a4ec5f939c7dda2584bd87c0f3
+--- /dev/null
++++ b/rust-srec/migrations/20261214183000_bili_upload_groups.sql
+@@ -0,0 +1,36 @@
++CREATE TABLE bili_upload_groups (
++  id TEXT PRIMARY KEY NOT NULL,
++  preset_id TEXT NOT NULL REFERENCES job_presets(id) ON DELETE CASCADE,
++  name TEXT NOT NULL CHECK (length(trim(name)) > 0),
++  config TEXT NOT NULL CHECK (json_valid(config)),
++  UNIQUE(preset_id, name),
++  UNIQUE(preset_id, id)
++);
++CREATE TABLE bili_upload_group_members (
++  preset_id TEXT NOT NULL,
++  group_id TEXT NOT NULL,
++  streamer_id TEXT NOT NULL REFERENCES streamers(id) ON DELETE CASCADE,
++  PRIMARY KEY(preset_id, streamer_id),
++  FOREIGN KEY(preset_id, group_id) REFERENCES bili_upload_groups(preset_id,id) ON DELETE CASCADE
++);
++CREATE INDEX bili_members_streamer ON bili_upload_group_members(streamer_id);
++CREATE INDEX bili_members_group ON bili_upload_group_members(group_id);
++
++-- A name can belong to multiple platforms. Keep ambiguous labels for manual assignment.
++INSERT INTO bili_upload_groups(id,preset_id,name,config)
++SELECT lower(hex(randomblob(16))), p.id, trim(g.value->>'name'),
++       json_set(json_remove(g.value,'$.members','$.name'),'$.unresolved',
++         json((SELECT json_group_array(m.value) FROM json_each(g.value,'$.members') m
++          WHERE (SELECT count(*) FROM streamers s WHERE s.name=m.value AND s.deleted_at IS NULL)<>1)))
++FROM job_presets p JOIN json_each(CASE WHEN json_valid(p.config) THEN p.config ELSE '{}' END,'$.groups') g
++WHERE p.processor='biliup';
++
++INSERT INTO bili_upload_group_members(preset_id,group_id,streamer_id)
++SELECT p.id,b.id,min(s.id)
++FROM job_presets p JOIN json_each(CASE WHEN json_valid(p.config) THEN p.config ELSE '{}' END,'$.groups') g
++JOIN bili_upload_groups b ON b.preset_id=p.id AND b.name=trim(g.value->>'name')
++JOIN json_each(g.value,'$.members') m JOIN streamers s ON s.name=m.value AND s.deleted_at IS NULL
++WHERE p.processor='biliup'
++GROUP BY p.id,b.id,m.value HAVING count(*)=1;
++UPDATE job_presets SET config=json_remove(config,'$.groups')
++WHERE processor='biliup' AND json_valid(config);
+diff --git a/rust-srec/migrations/20261215100000_global_bili_groups.sql b/rust-srec/migrations/20261215100000_global_bili_groups.sql
+new file mode 100644
+index 0000000000000000000000000000000000000000..07558e7335fb406df5dc9ddb54b728379161af62
+--- /dev/null
++++ b/rust-srec/migrations/20261215100000_global_bili_groups.sql
+@@ -0,0 +1,38 @@
++CREATE TABLE bili_upload_groups_new (
++  id TEXT PRIMARY KEY NOT NULL,
++  name TEXT NOT NULL UNIQUE CHECK(length(trim(name))>0),
++  config TEXT NOT NULL CHECK(json_valid(config))
++);
++CREATE TABLE bili_upload_group_members_new (
++  streamer_id TEXT NOT NULL PRIMARY KEY REFERENCES streamers(id) ON DELETE CASCADE,
++  group_id TEXT NOT NULL REFERENCES bili_upload_groups_new(id) ON DELETE CASCADE
++);
++CREATE TABLE bili_streamer_accounts (
++  streamer_id TEXT NOT NULL PRIMARY KEY REFERENCES streamers(id) ON DELETE CASCADE,
++  account TEXT NOT NULL DEFAULT '',
++  cookie_path TEXT NOT NULL DEFAULT '',
++  CHECK ((account='') <> (cookie_path=''))
++);
++
++-- Keep stable IDs for appends. Never guess which account to use for a conflicting membership.
++INSERT INTO bili_upload_groups_new
++SELECT id, CASE WHEN count(*) OVER (PARTITION BY name)>1 THEN name||' ('||id||')' ELSE name END,config
++FROM bili_upload_groups;
++INSERT INTO bili_upload_group_members_new
++SELECT streamer_id, min(group_id) FROM bili_upload_group_members
++GROUP BY streamer_id HAVING count(*)=1;
++WITH conflicts AS (
++  SELECT m.group_id,s.name FROM bili_upload_group_members m JOIN streamers s ON s.id=m.streamer_id
++  WHERE NOT EXISTS (SELECT 1 FROM bili_upload_group_members_new n WHERE n.streamer_id=m.streamer_id)
++)
++UPDATE bili_upload_groups_new AS g
++SET config=json_set(config,'$.unresolved',json((SELECT json_group_array(value) FROM (
++  SELECT value FROM json_each(g.config,'$.unresolved')
++  UNION SELECT name FROM conflicts WHERE group_id=g.id
++))))
++WHERE id IN (SELECT group_id FROM conflicts);
++DROP TABLE bili_upload_group_members;
++DROP TABLE bili_upload_groups;
++ALTER TABLE bili_upload_groups_new RENAME TO bili_upload_groups;
++ALTER TABLE bili_upload_group_members_new RENAME TO bili_upload_group_members;
++CREATE INDEX bili_members_group ON bili_upload_group_members(group_id);
+diff --git a/rust-srec/migrations/20261215110000_bili_streamer_settings.sql b/rust-srec/migrations/20261215110000_bili_streamer_settings.sql
+new file mode 100644
+index 0000000000000000000000000000000000000000..ebbd2f441ebd69acd6c2817bbcd21ecc772cbeec
+--- /dev/null
++++ b/rust-srec/migrations/20261215110000_bili_streamer_settings.sql
+@@ -0,0 +1,8 @@
++CREATE TABLE bili_streamer_settings (
++  streamer_id TEXT PRIMARY KEY NOT NULL REFERENCES streamers(id) ON DELETE CASCADE,
++  config TEXT NOT NULL CHECK(json_valid(config) AND json_type(config)='object')
++);
++-- Never infer an account from an arbitrary server path.
++INSERT INTO bili_streamer_settings(streamer_id,config)
++SELECT streamer_id,json_object('account',account) FROM bili_streamer_accounts WHERE account<>'';
++DROP TABLE bili_streamer_accounts;
+diff --git a/rust-srec/src/services/container/builder.rs b/rust-srec/src/services/container/builder.rs
+index 46b52614c9cba2a9e6575eabe966222100faa9e6..fea82b9fdf3cc2e5488e87bcd1eebd92b94a5264 100644
+--- a/rust-srec/src/services/container/builder.rs
++++ b/rust-srec/src/services/container/builder.rs
+@@ -343,6 +343,8 @@ impl ServiceContainer {
+         let pipeline_manager = Arc::new(PipelineManager::for_runtime(
+             effective_pipeline_config,
+             crate::pipeline::PipelineRuntimeDependencies {
++                bili_pool: write_pool.clone(),
++                bili_profiles: credential_profiles.clone(),
+                 job_repository: job_repo,
+                 session_port: pipeline_session_port,
+                 config_port: pipeline_config_port,
+diff --git a/rust-srec/tests/e2e/parse.rs b/rust-srec/tests/e2e/parse.rs
+index e6b48f745cce77a4eea614a87bef50599446c88c..34300e70a822272479cc61aa372aef11b399fb7e 100644
+--- a/rust-srec/tests/e2e/parse.rs
++++ b/rust-srec/tests/e2e/parse.rs
+@@ -298,6 +298,27 @@ async fn upload_tools_validate_requests_report_missing_binary_and_block_read_onl
+     assert_eq!(aliyun_status["version"], Value::Null);
+     assert!(aliyun_status["detail"].is_string(), "{aliyun_status}");
+ 
++    let groups = app
++        .post("/api/tools/biliup", &token, &json!({"action":"groups"}))
++        .await
++        .ok();
++    assert_eq!(groups["groups"], json!([]));
++    let saved=app.post("/api/tools/biliup",&token,&json!({"action":"save_groups","bindings":{},"previous":groups,"groups":[{"name":"channel","members":[]}]})).await.ok();
++    assert!(saved["groups"][0]["group_id"].is_string());
++    let accounts = app
++        .post("/api/tools/biliup", &token, &json!({"action":"accounts"}))
++        .await
++        .ok();
++    assert_eq!(accounts, json!([]));
++    let history = app
++        .post(
++            "/api/tools/biliup",
++            &token,
++            &json!({"action":"history","session_id":"empty"}),
++        )
++        .await
++        .ok();
++    assert_eq!(history, json!([]));
+     // The tool routes run a local binary or reach CloudDrive2, so a
+     // read-only key may not call them.
+     let read_only = app
+@@ -305,6 +326,7 @@ async fn upload_tools_validate_requests_report_missing_binary_and_block_read_onl
+         .await
+         .raw;
+     for path in [
++        "/api/tools/biliup",
+         "/api/tools/baidupcs/status",
+         "/api/tools/baidupcs/login",
+         "/api/tools/aliyunpan/status",
+diff --git a/rust-srec/tests/e2e/pipeline.rs b/rust-srec/tests/e2e/pipeline.rs
+index 6c02dcf5d5e9928f0c0a051692aed5aba9a8748e..309c6a59f0027a4925c9e494738022581304bd09 100644
+--- a/rust-srec/tests/e2e/pipeline.rs
++++ b/rust-srec/tests/e2e/pipeline.rs
+@@ -489,6 +489,8 @@ async fn validate_runs_the_creation_checks_once_the_graph_is_sound() {
+         "rclone",
+         "rship",
+         "baidupcs",
++        "baidupcs_cleanup",
++        "biliup",
+         "aliyunpan",
+         "clouddrive2",
+         "thumbnail",
+@@ -1213,6 +1215,8 @@ async fn the_processor_list_declares_what_each_processor_accepts_and_the_stages_
+             "ass_burnin",
+             "audio_extract",
+             "baidupcs",
++            "baidupcs_cleanup",
++            "biliup",
+             "clouddrive2",
+             "compression",
+             "copy_move",
+@@ -1256,6 +1260,10 @@ async fn the_processor_list_declares_what_each_processor_accepts_and_the_stages_
+         })
+     );
+     let execute = by_name["execute"];
++    assert_eq!(
++        execute["aliases"],
++        json!(["command", "execute_io", "execute_upload"])
++    );
+     assert_eq!(execute["produces"], json!({ "type": "unknown" }));
+     assert_eq!(execute["checked"], false);
+ 
+@@ -1529,6 +1537,33 @@ async fn job_presets_resolve_by_exact_name_and_validate_their_writes() {
+     let app = TestApp::start().await;
+     let token = app.admin_token().await;
+ 
++    for (id, processor, category) in [
++        (
++            "preset-default-baidupcs-cleanup",
++            "baidupcs_cleanup",
++            "cleanup",
++        ),
++        ("preset-default-upload-biliup", "biliup", "upload"),
++    ] {
++        let path = format!("/api/job/presets/{id}");
++        let original = app.get_ok(&path, &token).await;
++        let mut body = json!({
++            "id": id, "name":original["name"], "processor":processor,"category":category,
++            "config":original["config"], "description":"Updated preset",
++        });
++        app.put(&path, &token, &body).await.ok();
++        assert_eq!(
++            app.get_ok(&path, &token).await["description"],
++            "Updated preset"
++        );
++        body["name"] = json!(format!("copy-{processor}"));
++        body["id"] = json!(format!("copy-{id}"));
++        assert_eq!(
++            app.post("/api/job/presets", &token, &body).await.created()["processor"],
++            processor
++        );
++    }
++
+     // Name order puts "e2e a ..." ahead of "e2e z ...".
+     let target = save_job_preset(&app, &token, "e2e-target", "e2e z target").await;
+     assert_eq!(target["id"], "e2e-target");
+@@ -1911,6 +1946,44 @@ async fn creating_a_pipeline_returns_its_first_job_and_an_invalid_definition_cre
+     app.shutdown().await;
+ }
+ 
++#[tokio::test]
++async fn execute_category_runs_commands_after_delete() {
++    let app = TestApp::start().await;
++    let token = app.admin_token().await;
++    let input = app.write_output_file("command-pools/clip.flv", "clip");
++    let mut steps = vec![inline("remove", "delete", json!({}), &[])];
++    for category in ["upload", "file_ops", "cleanup", "custom"] {
++        let name = format!("run-{category}");
++        app.post(
++            "/api/job/presets",
++            &token,
++            &json!({
++                "id": name, "name": name, "category": category, "processor": "execute",
++                "config": json!({"command": "exit 0"}).to_string(),
++            }),
++        )
++        .await
++        .created();
++        steps.push(
++            json!({"id": category, "step": {"type":"preset","name":name}, "depends_on":["remove"]}),
++        );
++    }
++    let (_, settled) =
++        run_pipeline(&app, &token, &[input], definition("command pools", steps)).await;
++    assert_eq!(settled["status"], "COMPLETED", "{settled}");
++    for (category, expected) in [
++        ("upload", "execute_upload"),
++        ("file_ops", "execute_io"),
++        ("cleanup", "execute_io"),
++        ("custom", "execute"),
++    ] {
++        let ran = job(&app, &token, &step_job_id(&settled, category)).await;
++        assert_eq!(ran["processor_type"], expected);
++        assert_eq!(ran["status"], "COMPLETED");
++    }
++    app.shutdown().await;
++}
++
+ /// An execute step settles its workflow as completed or failed; the job of a
+ /// failed workflow's step can be retried only through that workflow.
+ #[tokio::test]
+@@ -3649,6 +3722,37 @@ async fn a_job_that_skips_its_inputs_stores_nothing_to_do_or_partially_skipped_a
+     app.shutdown().await;
+ }
+ 
++#[tokio::test]
++async fn a_step_left_without_inputs_still_checks_baidupcs_cleanup_root() {
++    let app = TestApp::start().await;
++    let token = app.admin_token().await;
++    let source = app.write_output_file("no-inputs/cleanup.flv", "clip");
++    let (_, settled) = run_pipeline(
++        &app,
++        &token,
++        &[source],
++        definition(
++            "remote cleanup",
++            vec![
++                inline("remove", "delete", json!({}), &[]),
++                inline(
++                    "remote",
++                    "baidupcs_cleanup",
++                    json!({"remote_dir":"/rust-srec/", "binary_path":"unused-test-cli"}),
++                    &["remove"],
++                ),
++            ],
++        ),
++    )
++    .await;
++    let cleanup = job(&app, &token, &step_job_id(&settled, "remote")).await;
++    assert_eq!(cleanup["input_path"], json!([]));
++    // An unsafe root must skip before invoking the nonexistent CLI.
++    assert_eq!(cleanup["status"], "COMPLETED", "{cleanup}");
++    assert_eq!(settled["status"], "COMPLETED", "{settled}");
++    app.shutdown().await;
++}
++
+ /// A step whose dependencies left it no files settles without a job, so a
+ /// delete after a delete does not fail the workflow; an execute step runs
+ /// even with no files, since its command may not need any. Such a step can

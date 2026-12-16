@@ -1,0 +1,229 @@
+diff --git a/rust-srec/frontend/src/components/config/appearance/browser-title-settings-card.tsx b/rust-srec/frontend/src/components/config/appearance/browser-title-settings-card.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..9728ac8cef1245ee125b3aa9a034a7a058436b0b
+--- /dev/null
++++ b/rust-srec/frontend/src/components/config/appearance/browser-title-settings-card.tsx
+@@ -0,0 +1,65 @@
++import { useId, useState } from 'react';
++import { msg } from '@lingui/core/macro';
++import { useLingui } from '@lingui/react';
++import { Trans } from '@lingui/react/macro';
++import { PanelTop } from 'lucide-react';
++import { toast } from 'sonner';
++
++import { SettingsCard } from '@/components/config/settings-card';
++import { Button } from '@/components/ui/button';
++import { Input } from '@/components/ui/input';
++import {
++  DEFAULT_BROWSER_TITLE,
++  MAX_BROWSER_TITLE_LENGTH,
++  saveBrowserTitle,
++  useBrowserTitle,
++} from '@/lib/browser-title';
++
++export function BrowserTitleSettingsCard() {
++  const { i18n } = useLingui();
++  const title = useBrowserTitle();
++  const [draft, setDraft] = useState<string | null>(null);
++  const inputId = useId();
++
++  return (
++    <SettingsCard
++      title={
++        <label htmlFor={inputId}>
++          <Trans>Browser Tab Title</Trans>
++        </label>
++      }
++      description={
++        <Trans>
++          Saved in this browser for this site. Leave blank to use the default
++          title.
++        </Trans>
++      }
++      icon={PanelTop}
++    >
++      <form
++        className="flex flex-wrap gap-2"
++        onSubmit={(event) => {
++          event.preventDefault();
++          if (draft === null) return;
++          if (!saveBrowserTitle(draft)) {
++            toast.error(i18n._(msg`Could not save the browser tab title.`));
++            return;
++          }
++          setDraft(null);
++        }}
++      >
++        <Input
++          id={inputId}
++          className="max-w-sm"
++          value={draft ?? title}
++          maxLength={MAX_BROWSER_TITLE_LENGTH}
++          placeholder={DEFAULT_BROWSER_TITLE}
++          onChange={(event) => setDraft(event.target.value)}
++        />
++        <Button type="submit" disabled={draft === null}>
++          <Trans>Save</Trans>
++        </Button>
++      </form>
++    </SettingsCard>
++  );
++}
+diff --git a/rust-srec/frontend/src/lib/__tests__/browser-title.test.tsx b/rust-srec/frontend/src/lib/__tests__/browser-title.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..465986397225b3abfb2899fd9649c05154204a99
+--- /dev/null
++++ b/rust-srec/frontend/src/lib/__tests__/browser-title.test.tsx
+@@ -0,0 +1,33 @@
++import { act, render } from '@testing-library/react';
++import { afterEach, expect, test } from 'vitest';
++
++import {
++  BrowserTitleSync,
++  DEFAULT_BROWSER_TITLE,
++  saveBrowserTitle,
++} from '@/lib/browser-title';
++
++afterEach(() => {
++  localStorage.clear();
++  document.title = DEFAULT_BROWSER_TITLE;
++});
++
++test('updates the tab title, restores it on mount, and clears it on reset', () => {
++  const original = render(<BrowserTitleSync />);
++  expect(document.title).toBe(DEFAULT_BROWSER_TITLE);
++
++  act(() => {
++    expect(saveBrowserTitle('  东京录制  ')).toBe(true);
++  });
++  expect(document.title).toBe('东京录制');
++  original.unmount();
++
++  document.title = DEFAULT_BROWSER_TITLE;
++  render(<BrowserTitleSync />);
++  expect(document.title).toBe('东京录制');
++
++  act(() => {
++    expect(saveBrowserTitle('  ')).toBe(true);
++  });
++  expect(document.title).toBe(DEFAULT_BROWSER_TITLE);
++});
+diff --git a/rust-srec/frontend/src/lib/browser-title.ts b/rust-srec/frontend/src/lib/browser-title.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..31a7a23eb7ced2c469eb57a5b7e6a895195c9b41
+--- /dev/null
++++ b/rust-srec/frontend/src/lib/browser-title.ts
+@@ -0,0 +1,56 @@
++import { useEffect, useSyncExternalStore } from 'react';
++
++export const DEFAULT_BROWSER_TITLE = 'Rust-Srec';
++export const MAX_BROWSER_TITLE_LENGTH = 120;
++
++const STORAGE_KEY = 'rust-srec:browser-title';
++const TITLE_CHANGE_EVENT = 'rust-srec:browser-title-change';
++
++function readBrowserTitle() {
++  try {
++    return localStorage.getItem(STORAGE_KEY) ?? '';
++  } catch {
++    return '';
++  }
++}
++
++function subscribe(onChange: () => void) {
++  const onStorage = (event: StorageEvent) => {
++    if (event.key === STORAGE_KEY || event.key === null) onChange();
++  };
++
++  window.addEventListener('storage', onStorage);
++  window.addEventListener(TITLE_CHANGE_EVENT, onChange);
++  return () => {
++    window.removeEventListener('storage', onStorage);
++    window.removeEventListener(TITLE_CHANGE_EVENT, onChange);
++  };
++}
++
++export function useBrowserTitle() {
++  return useSyncExternalStore(subscribe, readBrowserTitle, () => '');
++}
++
++export function saveBrowserTitle(value: string) {
++  const title = value.trim().slice(0, MAX_BROWSER_TITLE_LENGTH);
++  try {
++    if (title) {
++      localStorage.setItem(STORAGE_KEY, title);
++    } else {
++      localStorage.removeItem(STORAGE_KEY);
++    }
++  } catch {
++    return false;
++  }
++
++  window.dispatchEvent(new Event(TITLE_CHANGE_EVENT));
++  return true;
++}
++
++export function BrowserTitleSync() {
++  const title = useBrowserTitle();
++  useEffect(() => {
++    document.title = title || DEFAULT_BROWSER_TITLE;
++  }, [title]);
++  return null;
++}
+diff --git a/rust-srec/frontend/src/routes/__root.tsx b/rust-srec/frontend/src/routes/__root.tsx
+index 60b9ef529e63d1211629d9cbb87ed024a1184689..aad948c8fb3ed3997522eb38303117e36d840619 100644
+--- a/rust-srec/frontend/src/routes/__root.tsx
++++ b/rust-srec/frontend/src/routes/__root.tsx
+@@ -17,6 +17,7 @@ import { Toaster } from '@/components/ui/sonner';
+ import { isDesktopBuild } from '@/utils/desktop';
+ import { buildThemeScriptHTML, THEME_SCRIPT_ATTRS } from '@/lib/theme-script';
+ import type { Mode } from '@/lib/theme-config';
++import { BrowserTitleSync, DEFAULT_BROWSER_TITLE } from '@/lib/browser-title';
+ 
+ type DesktopListenerModules = {
+   DesktopShutdownListener: React.ComponentType;
+@@ -154,7 +155,7 @@ export const Route = createRootRouteWithContext<MyRouterContext>()({
+       { charSet: 'utf-8' },
+       { name: 'viewport', content: 'width=device-width, initial-scale=1' },
+       { name: 'theme-color', content: '#e44d26' },
+-      { title: 'Rust-Srec' },
++      { title: DEFAULT_BROWSER_TITLE },
+     ],
+     links: [
+       { rel: 'stylesheet', href: appCss },
+@@ -219,6 +220,7 @@ function RootDocument({ children }: { children: React.ReactNode }) {
+         <HeadContent />
+       </head>
+       <body className="bg-background text-foreground" suppressHydrationWarning>
++        <BrowserTitleSync />
+         <ThemeProvider serverMode={theme.mode}>{children}</ThemeProvider>
+         <Devtools />
+         <Toaster position="top-right" />
+diff --git a/rust-srec/frontend/src/routes/_authed/_dashboard/config/theme.lazy.tsx b/rust-srec/frontend/src/routes/_authed/_dashboard/config/theme.lazy.tsx
+index cd39b4f0fb1a5a65704021b0a2a39aefad3e3663..8311b521d3961896c22a1dbf79826ba33a1db13a 100644
+--- a/rust-srec/frontend/src/routes/_authed/_dashboard/config/theme.lazy.tsx
++++ b/rust-srec/frontend/src/routes/_authed/_dashboard/config/theme.lazy.tsx
+@@ -17,6 +17,7 @@ import {
+ import { useShallow } from 'zustand/react/shallow';
+ 
+ import { ColorPicker } from '@/components/color-picker';
++import { BrowserTitleSettingsCard } from '@/components/config/appearance/browser-title-settings-card';
+ import { LanguageSettingsCard } from '@/components/config/appearance/language-settings-card';
+ import { SettingsCard } from '@/components/config/settings-card';
+ import { ImportModal } from '@/components/layout/themes/import-modal';
+@@ -46,6 +47,7 @@ import {
+   useThemeSettings,
+ } from '@/store/theme-settings';
+ import type { ImportedTheme } from '@/types/theme-customizer';
++import { isDesktopBuild } from '@/utils/desktop';
+ 
+ export const Route = createLazyFileRoute('/_authed/_dashboard/config/theme')({
+   component: ConfigTheme,
+@@ -559,6 +561,7 @@ function ConfigTheme() {
+           </div>
+         </SettingsCard>
+ 
++        {!isDesktopBuild() && <BrowserTitleSettingsCard />}
+         <LanguageSettingsCard />
+       </div>
+ 

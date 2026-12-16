@@ -1,0 +1,542 @@
+diff --git a/rust-srec/crates/srec-pipeline/src/dag_scheduler/creation.rs b/rust-srec/crates/srec-pipeline/src/dag_scheduler/creation.rs
+index 1bd27431c28f8b40d153213046b7b23d2cdbef7c..11ae539a83003a4b6aaf7d07ca5a924b0cc981e7 100644
+--- a/rust-srec/crates/srec-pipeline/src/dag_scheduler/creation.rs
++++ b/rust-srec/crates/srec-pipeline/src/dag_scheduler/creation.rs
+@@ -9,7 +9,7 @@ use super::{
+     BeforeRootJobsHook, DagCreationResult, DagExecutionMetadata, DagRunContext, DagScheduler,
+ };
+ use crate::job_queue::{JobStateMeta, job_state_json};
+-use crate::{Job, JobStatus};
++use crate::{ExecuteCommandProcessor, Job, JobStatus};
+ use crate::{PipelineError as Error, PipelineResult as Result};
+ use srec_core::CoreError;
+ use srec_sqlite::models::{
+@@ -294,7 +294,14 @@ impl DagScheduler {
+             PipelineStep::Preset { name } => name.as_str(),
+             PipelineStep::Workflow { .. } => return false,
+         };
+-        matches!(processor, "execute" | "command")
++        matches!(
++            processor,
++            "execute"
++                | "baidupcs_cleanup"
++                | "command"
++                | ExecuteCommandProcessor::IO_JOB
++                | ExecuteCommandProcessor::UPLOAD_JOB
++        )
+     }
+ 
+     /// Create a job for a DAG step.
+diff --git a/rust-srec/crates/srec-pipeline/src/manager.rs b/rust-srec/crates/srec-pipeline/src/manager.rs
+index f9c78101c75d2246c0ac0e7ae90a264de46e3cd0..94804b8e319580bbd6c3ffd445df16360f270bcf 100644
+--- a/rust-srec/crates/srec-pipeline/src/manager.rs
++++ b/rust-srec/crates/srec-pipeline/src/manager.rs
+@@ -23,10 +23,11 @@ use super::ports::{
+     PipelineNotification, PipelineSessionPort, PipelineSessionSummary, SessionPipelineConfigPort,
+ };
+ use super::processors::{
+-    AliyunPanProcessor, AssBurnInProcessor, AudioExtractProcessor, BaiduPcsProcessor,
+-    CloudDrive2Processor, CompressionProcessor, CopyMoveProcessor, DanmakuFactoryProcessor,
+-    DeleteProcessor, ExecuteCommandProcessor, MergeProcessor, MetadataProcessor, Processor,
+-    ProcessorType, RcloneProcessor, RemuxProcessor, RshipProcessor, ThumbnailProcessor,
++    AliyunPanProcessor, AssBurnInProcessor, AudioExtractProcessor, BaiduPcsCleanupProcessor,
++    BaiduPcsProcessor, CloudDrive2Processor, CompressionProcessor, CopyMoveProcessor,
++    DanmakuFactoryProcessor, DeleteProcessor, ExecuteCommandProcessor, MergeProcessor,
++    MetadataProcessor, Processor, ProcessorType, RcloneProcessor, RemuxProcessor, RshipProcessor,
++    ThumbnailProcessor,
+ };
+ use super::progress::JobProgressSnapshot;
+ use super::throttle::{DownloadLimitAdjuster, ThrottleConfig, ThrottleController, ThrottleEvent};
+@@ -44,7 +45,9 @@ use srec_core::domain::proxy::ProxyRouteResolver;
+ use srec_sqlite::models::JobStatus;
+ use srec_sqlite::models::job::{DagExecutionStatus, DagPipelineDefinition, DagStep, PipelineStep};
+ use srec_sqlite::models::{DagSegmentSource, Pagination};
+-use srec_sqlite::repositories::{JobPresetRepository, PipelinePresetRepository};
++use srec_sqlite::repositories::{
++    CredentialProfileRepository, JobPresetRepository, PipelinePresetRepository,
++};
+ 
+ mod dag;
+ mod drain;
+@@ -233,6 +236,7 @@ pub struct PipelineManager {
+     io_pool: WorkerPool,
+     /// Pool for [`ProcessorType::Upload`] processors.
+     upload_pool: WorkerPool,
++    pub biliup: Arc<crate::biliup::Biliup>,
+     /// Processors.
+     processors: Vec<Arc<dyn Processor>>,
+     /// Event broadcaster.
+@@ -288,6 +292,8 @@ pub struct PipelineManager {
+ 
+ /// Dependencies that every production pipeline runtime requires.
+ pub struct PipelineRuntimeDependencies {
++    pub bili_pool: sqlx::SqlitePool,
++    pub bili_profiles: Arc<CredentialProfileRepository>,
+     pub job_repository: Arc<dyn JobRepository>,
+     pub session_port: Arc<dyn PipelineSessionPort>,
+     pub config_port: Arc<dyn SessionPipelineConfigPort>,
+@@ -344,7 +350,7 @@ impl PipelineManager {
+         config: PipelineManagerConfig,
+         job_repository: Arc<dyn JobRepository>,
+     ) -> Self {
+-        Self::with_routes(config, job_repository, None)
++        Self::with_routes(config, job_repository, None, None, None)
+     }
+ 
+     /// [`Self::with_repository`] whose upload processors resolve step
+@@ -353,6 +359,8 @@ impl PipelineManager {
+         config: PipelineManagerConfig,
+         job_repository: Arc<dyn JobRepository>,
+         routes: Option<Arc<dyn ProxyRouteResolver>>,
++        bili_pool: Option<sqlx::SqlitePool>,
++        bili_profiles: Option<Arc<CredentialProfileRepository>>,
+     ) -> Self {
+         let (event_tx, _) = broadcast::channel(256);
+         let job_queue = Arc::new(JobQueue::with_repository(
+@@ -364,29 +372,52 @@ impl PipelineManager {
+ 
+         // Create default processors. Without `routes` the upload processors
+         // keep the server's proxy environment.
++        let persistent = bili_pool.is_some();
++        let biliup = Arc::new(crate::biliup::Biliup::new(
++            bili_pool,
++            routes.clone(),
++            bili_profiles,
++        ));
+         let mut rclone = RcloneProcessor::new();
+         let mut rship = RshipProcessor::new();
++        let mut cleanup = BaiduPcsProcessor::new();
+         let mut baidupcs = BaiduPcsProcessor::new();
++        if persistent {
++            baidupcs = baidupcs.with_accounts(biliup.clone());
++            cleanup = cleanup.with_accounts(biliup.clone());
++        }
+         let mut aliyunpan = AliyunPanProcessor::new();
+         if let Some(routes) = routes {
+             rclone = rclone.with_routes(routes.clone());
+             rship = rship.with_routes(routes.clone());
++            cleanup = cleanup.with_routes(routes.clone());
+             baidupcs = baidupcs.with_routes(routes.clone());
+             aliyunpan = aliyunpan.with_routes(routes);
+         }
++        let execute = |pool| {
++            Arc::new(
++                ExecuteCommandProcessor::new()
++                    .with_timeout(execute_timeout_secs)
++                    .with_pool(pool),
++            )
++        };
+         let processors: Vec<Arc<dyn Processor>> = vec![
+             Arc::new(RemuxProcessor::new()),
+             Arc::new(MergeProcessor::new()),
+             Arc::new(DanmakuFactoryProcessor::new()),
+             Arc::new(AssBurnInProcessor::new()),
++            biliup.clone(),
+             Arc::new(rclone),
+             Arc::new(rship),
+             Arc::new(baidupcs),
++            Arc::new(BaiduPcsCleanupProcessor(cleanup)),
+             Arc::new(aliyunpan),
+             // CloudDrive2 runs on the LAN or the same host and always connects
+             // directly, so it takes no proxy routes.
+             Arc::new(CloudDrive2Processor::new()),
+-            Arc::new(ExecuteCommandProcessor::new().with_timeout(execute_timeout_secs)),
++            execute(ProcessorType::Cpu),
++            execute(ProcessorType::Io),
++            execute(ProcessorType::Upload),
+             Arc::new(ThumbnailProcessor::new()),
+             Arc::new(CopyMoveProcessor::new()),
+             Arc::new(AudioExtractProcessor::new()),
+@@ -413,6 +444,7 @@ impl PipelineManager {
+                 },
+             ),
+             job_queue,
++            biliup,
+             processors,
+             event_tx,
+             session_port: None,
+@@ -441,6 +473,8 @@ impl PipelineManager {
+         dependencies: PipelineRuntimeDependencies,
+     ) -> Self {
+         let PipelineRuntimeDependencies {
++            bili_pool,
++            bili_profiles,
+             job_repository,
+             session_port,
+             config_port,
+@@ -454,16 +488,22 @@ impl PipelineManager {
+             routes,
+         } = dependencies;
+ 
+-        Self::with_routes(config, job_repository, Some(routes))
+-            .with_session_port(session_port)
+-            .with_config_port(config_port)
+-            .with_preset_repository(preset_repository)
+-            .with_pipeline_preset_repository(pipeline_preset_repository)
+-            .with_dag_repository(dag_repository)
+-            .with_upload_record_repository(upload_record_repository)
+-            .with_staged_output_repository(staged_output_repository)
+-            .with_upload_broadcaster(upload_broadcaster)
+-            .with_download_adjuster(download_limit_adjuster)
++        Self::with_routes(
++            config,
++            job_repository,
++            Some(routes),
++            Some(bili_pool),
++            Some(bili_profiles),
++        )
++        .with_session_port(session_port)
++        .with_config_port(config_port)
++        .with_preset_repository(preset_repository)
++        .with_pipeline_preset_repository(pipeline_preset_repository)
++        .with_dag_repository(dag_repository)
++        .with_upload_record_repository(upload_record_repository)
++        .with_staged_output_repository(staged_output_repository)
++        .with_upload_broadcaster(upload_broadcaster)
++        .with_download_adjuster(download_limit_adjuster)
+     }
+ 
+     /// Set the narrow session/streamer metadata port.
+diff --git a/rust-srec/crates/srec-pipeline/src/manager/dag.rs b/rust-srec/crates/srec-pipeline/src/manager/dag.rs
+index 57d21a5cba68fb1839d345459f2c8d42a5c0d52a..af58ed672aa3d58baae6b32a09ba8c4326b886ef 100644
+--- a/rust-srec/crates/srec-pipeline/src/manager/dag.rs
++++ b/rust-srec/crates/srec-pipeline/src/manager/dag.rs
+@@ -1171,10 +1171,19 @@ impl PipelineManager {
+                             } else {
+                                 serde_json::Value::Null
+                             };
+-                            Ok(PipelineStep::Inline {
+-                                processor: preset.processor,
+-                                config,
+-                            })
++                            // Persist the route in the resolved workflow so retries and
++                            // recovery never depend on subsequent preset edits.
++                            let processor =
++                                match (preset.processor.as_str(), preset.category.as_deref()) {
++                                    ("execute" | "command", Some("upload")) => {
++                                        ExecuteCommandProcessor::UPLOAD_JOB.to_owned()
++                                    }
++                                    ("execute" | "command", Some("file_ops" | "cleanup")) => {
++                                        ExecuteCommandProcessor::IO_JOB.to_owned()
++                                    }
++                                    _ => preset.processor,
++                                };
++                            Ok(PipelineStep::Inline { processor, config })
+                         }
+                         Ok(None) => {
+                             // Fallback: assume name is processor
+@@ -1222,14 +1231,26 @@ impl PipelineManager {
+     pub fn registered_processors(&self) -> Vec<RegisteredProcessor> {
+         self.processors
+             .iter()
+-            .map(|processor| {
++            .filter_map(|processor| {
+                 let mut job_types = processor.job_types().into_iter();
+                 let name = job_types.next().unwrap_or_else(|| processor.name());
+-                RegisteredProcessor {
++                // The editor offers a single command processor across all pools.
++                let mut aliases: Vec<_> = job_types.collect();
++                match name {
++                    ExecuteCommandProcessor::IO_JOB | ExecuteCommandProcessor::UPLOAD_JOB => {
++                        return None;
++                    }
++                    "execute" => aliases.extend([
++                        ExecuteCommandProcessor::IO_JOB,
++                        ExecuteCommandProcessor::UPLOAD_JOB,
++                    ]),
++                    _ => {}
++                }
++                Some(RegisteredProcessor {
+                     name,
+-                    aliases: job_types.collect(),
++                    aliases,
+                     contract: processor.contract(),
+-                }
++                })
+             })
+             .collect()
+     }
+@@ -1437,7 +1458,7 @@ fn consumes_inputs(step: &PipelineStep) -> bool {
+     match processor.as_str() {
+         "delete" | "cleanup" => true,
+         "rclone" | "rship" | "upload" | "copy_move" => operation_is_move(),
+-        "baidupcs" | "aliyunpan" | "clouddrive2" => flag("remove_source_after_upload"),
++        "baidupcs" | "biliup" | "aliyunpan" | "clouddrive2" => flag("remove_source_after_upload"),
+         _ => false,
+     }
+ }
+diff --git a/rust-srec/crates/srec-pipeline/src/manager/tests/publication.rs b/rust-srec/crates/srec-pipeline/src/manager/tests/publication.rs
+index 309ee520eb683fd95faa9261671dfc7e51d2a0c5..751ea71547ccdb75813d82de902c6b66e16cefea 100644
+--- a/rust-srec/crates/srec-pipeline/src/manager/tests/publication.rs
++++ b/rust-srec/crates/srec-pipeline/src/manager/tests/publication.rs
+@@ -250,3 +250,141 @@ async fn preset_resolution_preserves_empty_valid_json_and_missing_preset_fallbac
+     assert!(config.is_null());
+     pool.close().await;
+ }
++
++#[tokio::test]
++async fn execute_category_claims_survive_retry_recovery_and_empty_outputs() {
++    let (pool, manager, presets) = preset_manager().await;
++    let jobs = SqlxJobRepository::new(pool.clone(), pool.clone());
++    let command = serde_json::json!({"command":"exit 0"});
++    let upload =
++        JobPreset::new("custom upload", "execute", command.clone()).with_category("upload");
++    let cleanup =
++        JobPreset::new("custom cleanup", "execute", command.clone()).with_category("cleanup");
++    presets.create_preset(&upload).await.unwrap();
++    presets.create_preset(&cleanup).await.unwrap();
++    let dag = DagPipelineDefinition::new(
++        "category routing",
++        vec![
++            DagStep::new("transfer", PipelineStep::preset(&upload.name)),
++            DagStep::with_dependencies(
++                "cleanup",
++                PipelineStep::preset(&cleanup.name),
++                vec!["transfer".to_owned()],
++            ),
++        ],
++    );
++    let created = manager
++        .create_dag_pipeline("session", "streamer", vec!["in.flv".to_owned()], dag)
++        .await
++        .unwrap();
++    let types = |pool| {
++        manager
++            .processors
++            .iter()
++            .filter(|p| p.processor_type() == pool)
++            .flat_map(|p| p.job_types())
++            .map(str::to_owned)
++            .collect::<Vec<_>>()
++    };
++    let cpu = types(ProcessorType::Cpu);
++    let io = types(ProcessorType::Io);
++    let uploads = types(ProcessorType::Upload);
++    assert!(
++        jobs.claim_next_pending_job(Some(&cpu))
++            .await
++            .unwrap()
++            .is_none()
++    );
++    let root = jobs
++        .claim_next_pending_job(Some(&uploads))
++        .await
++        .unwrap()
++        .unwrap();
++    assert_eq!(root.id, created.root_job_ids[0]);
++    presets
++        .update_preset(&upload.with_category("custom"))
++        .await
++        .unwrap();
++    presets
++        .update_preset(&cleanup.with_category("upload"))
++        .await
++        .unwrap();
++    manager.recover_jobs().await.unwrap();
++    assert_eq!(
++        jobs.claim_next_pending_job(Some(&uploads))
++            .await
++            .unwrap()
++            .unwrap()
++            .id,
++        root.id
++    );
++    jobs.mark_job_failed(&root.id, "retry", Some(0))
++        .await
++        .unwrap();
++    assert_eq!(manager.run_due_retries().await, 1);
++    let retried = jobs
++        .claim_next_pending_job(Some(&uploads))
++        .await
++        .unwrap()
++        .unwrap();
++    assert_eq!(retried.id, root.id);
++    manager
++        .dag_scheduler()
++        .unwrap()
++        .on_job_completed(
++            retried.dag_step_execution_id.as_deref().unwrap(),
++            &[],
++            None,
++            None,
++            None,
++            None,
++        )
++        .await
++        .unwrap();
++    let next = jobs
++        .claim_next_pending_job(Some(&io))
++        .await
++        .unwrap()
++        .unwrap();
++    assert_eq!(next.input.as_deref(), Some("[]"));
++    assert_eq!(
++        serde_json::from_str::<serde_json::Value>(&next.config).unwrap(),
++        command
++    );
++}
++
++#[tokio::test]
++async fn execute_category_only_routes_named_command_presets() {
++    let (_pool, manager, presets) = preset_manager().await;
++    for (index, (processor, category, expected)) in [
++        ("execute", Some("file_ops"), ProcessorType::Io),
++        ("execute", Some("danmu"), ProcessorType::Cpu),
++        ("execute", None, ProcessorType::Cpu),
++        ("delete", Some("upload"), ProcessorType::Io),
++    ]
++    .into_iter()
++    .enumerate()
++    {
++        let mut preset = JobPreset::new(
++            format!("category-test-{index}"),
++            processor,
++            serde_json::json!({}),
++        );
++        preset.category = category.map(str::to_owned);
++        presets.create_preset(&preset).await.unwrap();
++        let PipelineStep::Inline { processor, .. } = manager
++            .resolve_dag_step(&PipelineStep::preset(preset.name))
++            .await
++            .unwrap()
++        else {
++            panic!("unresolved preset")
++        };
++        let owners = manager
++            .processors
++            .iter()
++            .filter(|p| p.can_process(&processor))
++            .map(|p| p.processor_type())
++            .collect::<Vec<_>>();
++        assert_eq!(owners, [expected]);
++    }
++}
+diff --git a/rust-srec/crates/srec-processors/src/processors/execute.rs b/rust-srec/crates/srec-processors/src/processors/execute.rs
+index e1ea022974ee8d8c59301bdd20c3129e7d84ebd1..f4d81b5270bbc11292f7ce7a1661e5cd64579121 100644
+--- a/rust-srec/crates/srec-processors/src/processors/execute.rs
++++ b/rust-srec/crates/srec-processors/src/processors/execute.rs
+@@ -137,14 +137,24 @@ fn substitute_argument<'a>(template: &str, resolve: impl Fn(&str) -> Option<&'a
+ 
+ /// Processor for executing shell commands or programs with literal arguments.
+ pub struct ExecuteCommandProcessor {
++    pool: ProcessorType,
+     /// Command timeout in seconds, unless the workflow step sets its own.
+     timeout_secs: u64,
+ }
+ 
+ impl ExecuteCommandProcessor {
++    pub const IO_JOB: &'static str = "execute_io";
++    pub const UPLOAD_JOB: &'static str = "execute_upload";
++
++    pub fn with_pool(mut self, pool: ProcessorType) -> Self {
++        self.pool = pool;
++        self
++    }
++
+     /// Create a new execute command processor.
+     pub fn new() -> Self {
+         Self {
++            pool: ProcessorType::Cpu,
+             timeout_secs: 3600, // 1 hour default
+         }
+     }
+@@ -472,11 +482,15 @@ impl Processor for ExecuteCommandProcessor {
+     }
+ 
+     fn processor_type(&self) -> ProcessorType {
+-        ProcessorType::Cpu
++        self.pool
+     }
+ 
+     fn job_types(&self) -> Vec<&'static str> {
+-        vec!["execute", "command"]
++        match self.pool {
++            ProcessorType::Cpu => vec!["execute", "command"],
++            ProcessorType::Io => vec![Self::IO_JOB],
++            ProcessorType::Upload => vec![Self::UPLOAD_JOB],
++        }
+     }
+ 
+     fn name(&self) -> &'static str {
+diff --git a/rust-srec/crates/srec-processors/src/processors/utils.rs b/rust-srec/crates/srec-processors/src/processors/utils.rs
+index 23263fcea4663acde7f06560e7ddefb80952cf02..3b6bf209a61a7d11aed30fe77874e6477721e638 100644
+--- a/rust-srec/crates/srec-processors/src/processors/utils.rs
++++ b/rust-srec/crates/srec-processors/src/processors/utils.rs
+@@ -477,6 +477,7 @@ pub(super) struct RshipRunState {
+ #[derive(Clone)]
+ pub(super) enum CommandMode {
+     Plain,
++    Private,
+     Ffmpeg {
+         progress: ProgressReporter,
+         /// Shared by the run's stdout and stderr readers.
+@@ -752,6 +753,11 @@ pub(super) async fn run_logged_command_until(
+     })
+ }
+ 
++/// Capture bounded output without sending potentially sensitive lines to tracing or job logs.
++pub async fn run_private_command(command: &mut Command) -> srec_core::CoreResult<CommandOutput> {
++    run_logged_command(command, CommandMode::Private, None).await
++}
++
+ /// Run a command and capture bounded stdout/stderr logs.
+ pub async fn run_command_with_logs(
+     command: &mut Command,
+@@ -907,7 +913,7 @@ fn parse_ffmpeg_kv_line(
+     None
+ }
+ 
+-pub(super) fn parse_size_to_bytes(s: &str) -> Option<u64> {
++pub fn parse_size_to_bytes(s: &str) -> Option<u64> {
+     let s = s.trim();
+     let unit_start = s
+         .find(|ch: char| ch.is_ascii_alphabetic())
+@@ -928,7 +934,7 @@ pub(super) fn parse_size_to_bytes(s: &str) -> Option<u64> {
+     Some((value * multiplier).max(0.0) as u64)
+ }
+ 
+-pub(super) fn parse_speed_to_bytes_per_sec(s: &str) -> Option<f64> {
++pub fn parse_speed_to_bytes_per_sec(s: &str) -> Option<f64> {
+     let s = s.trim();
+     let s = s.strip_suffix("/s").unwrap_or(s);
+     let bytes = parse_size_to_bytes(s)? as f64;
+diff --git a/rust-srec/frontend/src/components/pipeline/presets/editor/preset-meta-fields.tsx b/rust-srec/frontend/src/components/pipeline/presets/editor/preset-meta-fields.tsx
+index 8d9bebaf7819b239ac80bc9ba9d12a651a664256..f1a48bc367a812e5126206069650ad4b34f2a938 100644
+--- a/rust-srec/frontend/src/components/pipeline/presets/editor/preset-meta-fields.tsx
++++ b/rust-srec/frontend/src/components/pipeline/presets/editor/preset-meta-fields.tsx
+@@ -1,6 +1,7 @@
+ import type { UseFormReturn } from 'react-hook-form';
+ import {
+   FormControl,
++  FormDescription,
+   FormField,
+   FormItem,
+   FormLabel,
+@@ -25,7 +26,7 @@ import {
+   PRESET_CATEGORY_NAMES,
+ } from '../default-presets-i18n';
+ import type { PresetFormValues } from '../preset-editor';
+-import { PROCESSOR_META } from '../../constants';
++import { PROCESSOR_META, resolveProcessorType } from '../../constants';
+ import { defaultCategoryForProcessor } from '../../preset-summary';
+ import {
+   getProcessorDefinition,
+@@ -215,6 +216,18 @@ export function PresetMetaFields({ form, initialData }: PresetMetaFieldsProps) {
+                   ))}
+                 </SelectContent>
+               </Select>
++              {resolveProcessorType(currentProcessor) === 'execute' && (
++                <FormDescription>
++                  {field.value === 'upload' ? (
++                    <Trans>Uses the upload concurrency limit.</Trans>
++                  ) : field.value === 'file_ops' ||
++                    field.value === 'cleanup' ? (
++                    <Trans>Uses the I/O concurrency limit.</Trans>
++                  ) : (
++                    <Trans>Uses the CPU concurrency limit.</Trans>
++                  )}
++                </FormDescription>
++              )}
+               <FormMessage />
+             </FormItem>
+           );

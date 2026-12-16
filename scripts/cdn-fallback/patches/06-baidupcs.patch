@@ -1,0 +1,1791 @@
+diff --git a/rust-srec/crates/srec-api/src/api/routes/baidupcs.rs b/rust-srec/crates/srec-api/src/api/routes/baidupcs.rs
+index 83d24e411ec8b79f6145187acc872997c4e45b43..f0a3b0d2930ae86cd3db52972e59fff921968177 100644
+--- a/rust-srec/crates/srec-api/src/api/routes/baidupcs.rs
++++ b/rust-srec/crates/srec-api/src/api/routes/baidupcs.rs
+@@ -37,6 +37,7 @@ pub fn router() -> Router<AppState> {
+ #[derive(Debug, Default, serde::Deserialize, utoipa::ToSchema)]
+ #[serde(default)]
+ pub struct BaiduPcsToolRequest {
++    pub uid: Option<String>,
+     pub binary_path: Option<String>,
+     pub config_dir: Option<String>,
+ }
+@@ -115,12 +116,13 @@ pub async fn baidupcs_status(
+     ApiJson(request): ApiJson<BaiduPcsToolRequest>,
+ ) -> ApiResult<Json<BaiduPcsStatusResponse>> {
+     let binary_path = baidupcs::resolve_binary_path(request.binary_path.as_deref());
+-    let config_dir = non_empty_trimmed(request.config_dir.as_deref());
++    if non_empty_trimmed(request.config_dir.as_deref()).is_some() {
++        return Err(ApiError::validation(
++            "Baidu Netdisk uses the shared configuration directory",
++        ));
++    }
++    let config_dir = None;
+ 
+-    let has_stored_credentials = match baidupcs::authenticator() {
+-        Some(authenticator) => authenticator.has_credentials(config_dir).await,
+-        None => false,
+-    };
+     let mut response = BaiduPcsStatusResponse {
+         resolved_binary_path: binary_path.clone(),
+         binary_ok: false,
+@@ -131,13 +133,25 @@ pub async fn baidupcs_status(
+         quota_used_bytes: None,
+         quota_total_bytes: None,
+         quota_error: None,
+-        has_stored_credentials,
++        has_stored_credentials: false,
+         detail: None,
+     };
+ 
+     // Read side of the session lock: safe next to a running upload, blocked
+     // only while a login/logout briefly holds the write side.
+-    let _guard = baidupcs::cli_lock().read().await;
++    let _guard = if let Some(id) = request.uid.as_deref() {
++        let uid = id
++            .parse::<u64>()
++            .map_err(|_| ApiError::validation("Invalid Baidu UID"))?;
++        let guard = baidupcs::cli_lock()
++            .clone()
++            .try_write_owned()
++            .map_err(|_| ApiError::conflict("BaiduPCS-Go is busy"))?;
++        baidupcs::shared::select(&binary_path, uid, &guard).await?;
++        guard.downgrade()
++    } else {
++        baidupcs::cli_lock().clone().read_owned().await
++    };
+ 
+     let mut version_cmd = baidupcs::base_command(&binary_path, config_dir);
+     version_cmd.arg("-v");
+@@ -162,6 +176,11 @@ pub async fn baidupcs_status(
+         Ok(output) => match baidupcs::parse_who(&output.stdout) {
+             Some(account) if account.uid > 0 => {
+                 response.logged_in = true;
++                if let Some(auth) = baidupcs::authenticator() {
++                    response.has_stored_credentials = auth
++                        .has_credentials(Some(&baidupcs::shared::key(account.uid)))
++                        .await;
++                }
+                 response.uid = Some(account.uid);
+                 response.username = Some(account.username);
+             }
+@@ -229,7 +248,12 @@ pub async fn baidupcs_login(
+     ApiJson(request): ApiJson<BaiduPcsLoginRequest>,
+ ) -> ApiResult<Json<BaiduPcsLoginResponse>> {
+     let binary_path = baidupcs::resolve_binary_path(request.binary_path.as_deref());
+-    let config_dir = non_empty_trimmed(request.config_dir.as_deref());
++    if non_empty_trimmed(request.config_dir.as_deref()).is_some() {
++        return Err(ApiError::validation(
++            "Baidu Netdisk uses the shared configuration directory",
++        ));
++    }
++    let config_dir = None;
+     let proxy = tool_account_proxy(&state).await?;
+ 
+     // Credentials travel through private stdin/config staging and must never be
+@@ -266,12 +290,28 @@ pub async fn baidupcs_login(
+     .await?;
+     let mut message = tool_output_tail(&outcome.message);
+ 
+-    let mut credentials_stored = false;
++    let mut response = BaiduPcsLoginResponse {
++        success: outcome.success,
++        uid: None,
++        username: None,
++        credentials_stored: false,
++        message: String::new(),
++    };
+     if outcome.success {
++        let mut who = baidupcs::base_command(&binary_path, None);
++        who.arg("who");
++        let result = baidupcs::run_capture(who, None, STATUS_PROBE_TIMEOUT).await?;
++        let account = baidupcs::parse_who(&result.stdout)
++            .filter(|a| result.status.success() && a.uid != 0)
++            .ok_or_else(|| ApiError::validation("Cannot verify Baidu login"))?;
++        response.uid = Some(account.uid);
++        response.username = Some(account.username);
++        let key = baidupcs::shared::key(account.uid);
++        let storage_key = Some(key.as_str());
+         match baidupcs::authenticator() {
+             Some(authenticator) if request.remember => {
+-                match authenticator.save_credentials(config_dir, &material).await {
+-                    Ok(()) => credentials_stored = true,
++                match authenticator.save_credentials(storage_key, &material).await {
++                    Ok(()) => response.credentials_stored = true,
+                     Err(e) => {
+                         tracing::warn!(error = %e, "Failed to store BaiduPCS-Go credentials");
+                         message =
+@@ -280,7 +320,7 @@ pub async fn baidupcs_login(
+                 }
+             }
+             Some(authenticator) => {
+-                if let Err(e) = authenticator.delete_credentials(config_dir).await {
++                if let Err(e) = authenticator.delete_credentials(storage_key).await {
+                     tracing::warn!(error = %e, "Failed to clear stored BaiduPCS-Go credentials");
+                     message = format!(
+                         "{message}\n(Clearing previously stored credentials failed; automatic re-login may still use them)"
+@@ -294,26 +334,7 @@ pub async fn baidupcs_login(
+         }
+     }
+ 
+-    let mut response = BaiduPcsLoginResponse {
+-        success: outcome.success,
+-        uid: None,
+-        username: None,
+-        credentials_stored,
+-        message,
+-    };
+-
+-    if outcome.success {
+-        let mut who_cmd = baidupcs::base_command(&binary_path, config_dir);
+-        who_cmd.arg("who");
+-        if let Ok(who_output) = baidupcs::run_capture(who_cmd, None, STATUS_PROBE_TIMEOUT).await
+-            && let Some(account) = baidupcs::parse_who(&who_output.stdout)
+-            && account.uid > 0
+-        {
+-            response.uid = Some(account.uid);
+-            response.username = Some(account.username);
+-        }
+-    }
+-
++    response.message = message;
+     Ok(Json(response))
+ }
+ 
+@@ -332,20 +353,35 @@ pub async fn baidupcs_logout(
+     ApiJson(request): ApiJson<BaiduPcsToolRequest>,
+ ) -> ApiResult<Json<BaiduPcsLogoutResponse>> {
+     let binary_path = baidupcs::resolve_binary_path(request.binary_path.as_deref());
+-    let config_dir = non_empty_trimmed(request.config_dir.as_deref());
++    if non_empty_trimmed(request.config_dir.as_deref()).is_some() {
++        return Err(ApiError::validation(
++            "Baidu Netdisk uses the shared configuration directory",
++        ));
++    }
++    let config_dir = None;
+ 
+-    let Ok(_guard) = baidupcs::cli_lock().try_write() else {
++    let Ok(guard) = baidupcs::cli_lock().clone().try_write_owned() else {
+         return Err(ApiError::conflict(
+             "BaiduPCS-Go is busy (an upload or a login is in progress); try again later",
+         ));
+     };
+ 
++    let uid = if let Some(id) = request.uid.as_deref() {
++        let uid = id
++            .parse::<u64>()
++            .map_err(|_| ApiError::validation("Invalid Baidu UID"))?;
++        baidupcs::shared::select(&binary_path, uid, &guard).await?;
++        uid
++    } else {
++        baidupcs::shared::who(&binary_path).await?
++    };
++    let key = baidupcs::shared::key(uid);
+     // Logging out also means "stop re-logging in automatically", so the
+     // stored material is forgotten even if the CLI logout itself fails
+     // (e.g. missing binary).
+     let mut store_note = None;
+     if let Some(authenticator) = baidupcs::authenticator()
+-        && let Err(e) = authenticator.delete_credentials(config_dir).await
++        && let Err(e) = authenticator.delete_credentials(Some(&key)).await
+     {
+         tracing::warn!(error = %e, "Failed to delete stored BaiduPCS-Go credentials");
+         store_note = Some("(Forgetting stored credentials failed)");
+diff --git a/rust-srec/crates/srec-pipeline/src/worker_pool.rs b/rust-srec/crates/srec-pipeline/src/worker_pool.rs
+index 2aec1fa3014301c62ba874317ab2495764a6e526..56c7e86287ab3f5b36c0ad090b8999ed93dde0b7 100644
+--- a/rust-srec/crates/srec-pipeline/src/worker_pool.rs
++++ b/rust-srec/crates/srec-pipeline/src/worker_pool.rs
+@@ -213,7 +213,7 @@ impl SerialScheduler {
+             .flat_map(|p| p.job_types())
+             .map(str::to_string)
+             .collect();
+-        let groups: Vec<SerialGroup> = processors
++        let mut groups: Vec<SerialGroup> = processors
+             .iter()
+             .filter(|p| p.runs_one_at_a_time())
+             .map(|p| SerialGroup {
+@@ -222,6 +222,20 @@ impl SerialScheduler {
+             })
+             .filter(|group| !group.job_types.is_empty())
+             .collect();
++        // Keep the entire cleanup (listing through last removal) exclusive
++        // with uploads, including the gaps between upload chunks.
++        if let Some(cleanup) = groups
++            .iter()
++            .position(|g| g.job_types.iter().any(|t| t == "baidupcs_cleanup"))
++            && let Some(upload) = groups
++                .iter()
++                .position(|g| g.job_types.iter().any(|t| t == "baidupcs"))
++            && cleanup != upload
++        {
++            let types = std::mem::take(&mut groups[cleanup].job_types);
++            groups[upload].job_types.extend(types);
++            groups.remove(cleanup);
++        }
+         let other_job_types: Vec<String> = supported_job_types
+             .iter()
+             .filter(|t| !groups.iter().any(|g| g.job_types.contains(t)))
+diff --git a/rust-srec/crates/srec-pipeline/src/worker_pool/tests.rs b/rust-srec/crates/srec-pipeline/src/worker_pool/tests.rs
+index 535cc67957448c3cc0930b7f355d76cbb855f167..845a3958c47ccc26d1fb0ff48dc4cde26ad5e849 100644
+--- a/rust-srec/crates/srec-pipeline/src/worker_pool/tests.rs
++++ b/rust-srec/crates/srec-pipeline/src/worker_pool/tests.rs
+@@ -171,6 +171,25 @@ impl Processor for GatedUploadProcessor {
+     }
+ }
+ 
++#[test]
++fn baidupcs_cleanup_waits_for_uploads_without_blocking_other_tools() {
++    let (started, _rx) = tokio::sync::mpsc::unbounded_channel();
++    let processors = ["baidupcs_cleanup", "baidupcs", "aliyunpan"].map(|job_type| {
++        Arc::new(GatedUploadProcessor {
++            job_type,
++            one_at_a_time: true,
++            started: started.clone(),
++        }) as Arc<dyn Processor>
++    });
++    let scheduler = SerialScheduler::from_processors(&processors);
++    let notify = Arc::new(Notify::new());
++    for kind in ["baidupcs", "baidupcs_cleanup"] {
++        let _turn = scheduler.acquire_available(&notify).keep_for(kind).unwrap();
++        let next = scheduler.acquire_available(&notify);
++        assert_eq!(next.filter_types().unwrap().as_ref(), ["aliyunpan"]);
++    }
++}
++
+ #[tokio::test]
+ async fn one_at_a_time_jobs_wait_without_holding_a_worker() {
+     let queue = Arc::new(JobQueue::with_repository(
+@@ -1521,11 +1540,10 @@ async fn baidupcs_worker_retry_persists_account_bound_carry_forward_in_sqlite()
+ use std::env;
+ use std::fs::{self, OpenOptions};
+ use std::io::Write;
+-use std::path::PathBuf;
+ 
+ fn main() {
+     let args: Vec<String> = env::args().skip(1).collect();
+-    let cfg = PathBuf::from(env::var("BAIDUPCS_GO_CONFIG_DIR").expect("config dir"));
++    let cfg = env::current_exe().unwrap().parent().unwrap().join("cfg");
+     match args.first().map(String::as_str) {
+         Some("who") => {
+             let uid = fs::read_to_string(cfg.join("uid.txt")).unwrap_or_default();
+@@ -1623,7 +1641,6 @@ fn main() {
+                             "baidupcs",
+                             serde_json::json!({
+                                 "binary_path": fake_binary.to_string_lossy(),
+-                                "config_dir": cfg_dir.to_string_lossy(),
+                                 "destination_root": "/rec//daily",
+                                 "policy": "skip",
+                                 "remove_source_after_upload": true,
+diff --git a/rust-srec/crates/srec-processors/src/baidupcs.rs b/rust-srec/crates/srec-processors/src/baidupcs.rs
+index 5cece11891130b64a553486b1b87ebce48f22b7d..b6abcee1f75fe2c316db3e03f62a746393d37e45 100644
+--- a/rust-srec/crates/srec-processors/src/baidupcs.rs
++++ b/rust-srec/crates/srec-processors/src/baidupcs.rs
+@@ -189,6 +189,7 @@ pub struct LoginOutcome {
+ }
+ 
+ mod login;
++pub mod shared;
+ 
+ /// Run a login through private stdin/config staging. The owned write-lock lease
+ /// remains held by cleanup if the caller disconnects before the child exits.
+@@ -217,6 +218,42 @@ pub fn authenticator() -> Option<Arc<dyn BaiduPcsAuthenticator>> {
+ 
+ static AUTHENTICATOR: OnceLock<Arc<dyn BaiduPcsAuthenticator>> = OnceLock::new();
+ 
++pub fn validate_backup_path(path: &str) -> srec_core::CoreResult<()> {
++    let literal = path
++        .replace("{streamer}", "room")
++        .replace("{streamer_id}", "id");
++    if !literal.starts_with('/')
++        || literal.contains(['\\', '*', '?', '[', ']', '{', '}'])
++        || literal.chars().any(char::is_control)
++        || literal[1..]
++            .trim_end_matches('/')
++            .split('/')
++            .any(|part| part.trim() != part || matches!(part, "" | "." | ".."))
++    {
++        return Err(srec_core::CoreError::validation(
++            "Invalid Baidu Netdisk upload path",
++        ));
++    }
++    Ok(())
++}
++
++#[derive(Default)]
++pub struct BackupSettings {
++    pub uid: Option<u64>,
++    pub path: Option<String>,
++    pub shared_path: bool,
++    pub group_names: Vec<String>,
++}
++
++#[async_trait::async_trait]
++pub trait BackupAccounts: Send + Sync {
++    async fn resolve_backup(
++        &self,
++        streamer: &str,
++        session: &str,
++    ) -> srec_core::CoreResult<BackupSettings>;
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+diff --git a/rust-srec/crates/srec-processors/src/baidupcs/shared.rs b/rust-srec/crates/srec-processors/src/baidupcs/shared.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..533d3123b33a1515ee6cd4cd05445827161f5293
+--- /dev/null
++++ b/rust-srec/crates/srec-processors/src/baidupcs/shared.rs
+@@ -0,0 +1,125 @@
++use std::time::Duration;
++
++use serde::Deserialize;
++use srec_core::{CoreError, CoreResult as Result};
++
++use super::{base_command, cli_lock, login, parse_who, resolve_binary_path, run_capture};
++
++#[derive(Deserialize)]
++struct Config {
++    #[serde(default)]
++    baidu_user_list: Option<Vec<User>>,
++    #[serde(default)]
++    baidu_active_uid: u64,
++}
++
++#[derive(Deserialize)]
++struct User {
++    uid: u64,
++    name: String,
++}
++
++pub struct SharedAccount {
++    pub uid: u64,
++    pub name: String,
++    pub active: bool,
++}
++
++fn parse_accounts(bytes: &[u8]) -> Result<Vec<SharedAccount>> {
++    // Deserialize only public identity fields, never pass the original JSON to callers.
++    let config: Config = serde_json::from_slice(bytes)
++        .map_err(|_| CoreError::validation("Invalid BaiduPCS-Go account list"))?;
++    let mut accounts = Vec::new();
++    for row in config.baidu_user_list.unwrap_or_default() {
++        if row.uid == 0 || accounts.iter().any(|a: &SharedAccount| a.uid == row.uid) {
++            return Err(CoreError::validation(
++                "Invalid or duplicate Baidu Netdisk UID",
++            ));
++        }
++        accounts.push(SharedAccount {
++            uid: row.uid,
++            name: row.name,
++            active: row.uid == config.baidu_active_uid,
++        });
++    }
++    Ok(accounts)
++}
++
++pub async fn accounts() -> Result<Vec<SharedAccount>> {
++    let _guard = cli_lock().read().await;
++    let binary = resolve_binary_path(None);
++    let mut env = base_command(&binary, None);
++    env.arg("env");
++    let dir = login::config_directory_from(
++        &binary,
++        run_capture(env, None, Duration::from_secs(10)).await?,
++    )
++    .await?;
++    let path = dir.join("pcs_config.json");
++    match tokio::fs::read(&path).await {
++        Ok(bytes) => parse_accounts(&bytes),
++        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
++        Err(e) => Err(CoreError::io_path("read", &path, e)),
++    }
++}
++
++pub fn key(uid: u64) -> String {
++    format!("baidupcs:uid:{uid}")
++}
++
++pub async fn who(binary: &str) -> Result<u64> {
++    let mut cmd = base_command(binary, None);
++    cmd.arg("who");
++    let result = run_capture(cmd, None, Duration::from_secs(10)).await?;
++    if result.status.success()
++        && let Some(account) = parse_who(&result.stdout)
++        && account.uid != 0
++    {
++        return Ok(account.uid);
++    }
++    Err(CoreError::validation("Cannot verify Baidu Netdisk account"))
++}
++
++pub async fn select(
++    binary: &str,
++    uid: u64,
++    _guard: &tokio::sync::OwnedRwLockWriteGuard<()>,
++) -> Result<()> {
++    if uid == 0 {
++        return Err(CoreError::validation("Invalid Baidu Netdisk UID"));
++    }
++    if who(binary).await.ok() == Some(uid) {
++        return Ok(());
++    }
++    let mut cmd = base_command(binary, None);
++    cmd.arg("su").arg(uid.to_string());
++    let result = run_capture(cmd, None, Duration::from_secs(10)).await?;
++    // su can exit successfully without changing the active account.
++    if !result.status.success() || who(binary).await? != uid {
++        return Err(CoreError::validation(format!(
++            "Cannot switch to Baidu Netdisk UID {uid}"
++        )));
++    }
++    Ok(())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn only_public_account_fields_are_selected() {
++        let entries=parse_accounts(br#"{"baidu_active_uid":22,"baidu_user_list":[{"uid":11,"name":"A B","bduss":"private"},{"uid":22,"name":"B"}]}"#).unwrap();
++        assert_eq!(entries[0].name, "A B");
++        assert!(!entries[0].active);
++        assert!(entries[1].active);
++        assert!(
++            parse_accounts(br#"{"baidu_user_list":null}"#)
++                .unwrap()
++                .is_empty()
++        );
++        assert!(
++            parse_accounts(br#"{"baidu_user_list":[{"uid":1,"name":"A"},{"uid":1,"name":"B"}]}"#)
++                .is_err()
++        );
++    }
++}
+diff --git a/rust-srec/crates/srec-processors/src/processors.rs b/rust-srec/crates/srec-processors/src/processors.rs
+index f902ad551708158b21090cad10a4eabd26a738dd..082e0948efe970ca45c210eb078916f78aca0aea 100644
+--- a/rust-srec/crates/srec-processors/src/processors.rs
++++ b/rust-srec/crates/srec-processors/src/processors.rs
+@@ -34,9 +34,9 @@ pub mod utils;
+ 
+ pub use self::clouddrive2::{CloudDrive2Config, CloudDrive2Processor};
+ pub use aliyunpan::{AliyunPanConfig, AliyunPanDrive, AliyunPanPolicy, AliyunPanProcessor};
+-pub use ass_burnin::{AssBurnInConfig, AssBurnInProcessor, AssMatchStrategy};
++pub use ass_burnin::{AssBurnInConfig, AssBurnInProcessor, AssMatchStrategy, BurnInRateControl};
+ pub use audio_extract::AudioExtractProcessor;
+-pub use baidupcs::{BaiduPcsConfig, BaiduPcsPolicy, BaiduPcsProcessor};
++pub use baidupcs::{BaiduPcsCleanupProcessor, BaiduPcsConfig, BaiduPcsPolicy, BaiduPcsProcessor};
+ pub use compression::{
+     CompressionProcessor, ZipArchiveEntry, ZipArchiveError, write_streaming_zip,
+ };
+diff --git a/rust-srec/crates/srec-processors/src/processors/baidupcs.rs b/rust-srec/crates/srec-processors/src/processors/baidupcs.rs
+index 101595f8d53cc76d40397549de085ad9ec53c202..190b3d2dd141ffea7d33fcb6336ab2091cf00ed9 100644
+--- a/rust-srec/crates/srec-processors/src/processors/baidupcs.rs
++++ b/rust-srec/crates/srec-processors/src/processors/baidupcs.rs
+@@ -7,6 +7,9 @@
+ //! Login state lives in BaiduPCS-Go's own config directory (see
+ //! `crate::baidupcs`); this processor never handles credentials directly.
+ 
++mod cleanup;
++pub use cleanup::BaiduPcsCleanupProcessor;
++
+ use std::sync::Arc;
+ use std::time::Instant;
+ 
+@@ -69,9 +72,8 @@ pub struct BaiduPcsConfig {
+     /// `BaiduPCS-Go` on `PATH` (`crate::baidupcs::resolve_binary_path`).
+     pub binary_path: Option<String>,
+ 
+-    /// BaiduPCS-Go config directory holding the login session; exported to
+-    /// the child as `BAIDUPCS_GO_CONFIG_DIR`. If unset, the CLI uses its
+-    /// default location.
++    // Presets cannot redirect the session away from the shared account file.
++    #[serde(skip)]
+     pub config_dir: Option<String>,
+ 
+     /// Remote destination directory (e.g. `/records/{streamer}/%Y-%m`).
+@@ -120,6 +122,7 @@ impl Default for BaiduPcsConfig {
+ 
+ /// Processor for uploading files to Baidu Netdisk via BaiduPCS-Go.
+ pub struct BaiduPcsProcessor {
++    accounts: Option<Arc<dyn crate::baidupcs::BackupAccounts>>,
+     binary_path: String,
+     command_runner: Arc<dyn BaiduPcsCommandRunner>,
+     authenticator_override: Option<Arc<dyn BaiduPcsAuthenticator>>,
+@@ -231,6 +234,7 @@ impl BaiduPcsProcessor {
+             authenticator_override: None,
+             upload_args_budget: UPLOAD_ARGS_BUDGET,
+             routes: None,
++            accounts: None,
+         }
+     }
+ 
+@@ -245,6 +249,7 @@ impl BaiduPcsProcessor {
+             authenticator_override: None,
+             upload_args_budget: UPLOAD_ARGS_BUDGET,
+             routes: None,
++            accounts: None,
+         }
+     }
+ 
+@@ -257,6 +262,37 @@ impl BaiduPcsProcessor {
+             .unwrap_or(&self.binary_path)
+     }
+ 
++    pub fn with_accounts(mut self, accounts: Arc<dyn crate::baidupcs::BackupAccounts>) -> Self {
++        self.accounts = Some(accounts);
++        self
++    }
++
++    async fn backup(&self, input: &ProcessorInput) -> Result<crate::baidupcs::BackupSettings> {
++        match &self.accounts {
++            Some(accounts) => {
++                accounts
++                    .resolve_backup(&input.streamer_id, &input.session_id)
++                    .await
++            }
++            None => Ok(Default::default()),
++        }
++    }
++
++    async fn expected_uid(&self, uid: Option<u64>) -> Result<Option<u64>> {
++        if uid.is_some() || self.accounts.is_none() {
++            return Ok(uid);
++        }
++        match crate::baidupcs::shared::accounts().await?.as_slice() {
++            [single] => Ok(Some(single.uid)),
++            [] => Err(srec_core::CoreError::validation(
++                "Log in to Baidu Netdisk first",
++            )),
++            _ => Err(srec_core::CoreError::validation(
++                "Choose a Baidu Netdisk account for this streamer or group",
++            )),
++        }
++    }
++
+     /// Resolves each step's proxy route through `routes`.
+     pub fn with_routes(mut self, routes: Arc<dyn ProxyRouteResolver>) -> Self {
+         self.routes = Some(routes);
+@@ -310,12 +346,12 @@ impl BaiduPcsProcessor {
+         &self,
+         authenticator: &Arc<dyn BaiduPcsAuthenticator>,
+         binary_path: &str,
+-        config: &BaiduPcsConfig,
++        credential_key: Option<&str>,
+         proxy: &ProxyTarget,
+         ctx: &ProcessorContext,
+     ) {
+         match authenticator
+-            .relogin(binary_path, config.config_dir.as_deref(), proxy)
++            .relogin(binary_path, credential_key, proxy)
+             .await
+         {
+             Ok(true) => {
+@@ -343,6 +379,7 @@ struct BaiduPcsJob<'a> {
+     proxy: ProxyTarget,
+     authenticator: Option<Arc<dyn BaiduPcsAuthenticator>>,
+     relogin_done: bool,
++    expected_uid: Option<u64>,
+ }
+ 
+ #[async_trait]
+@@ -383,13 +420,13 @@ impl NetdiskUploadBackend for BaiduPcsJob<'_> {
+         attempt: u32,
+         ctx: &ProcessorContext,
+     ) -> Result<(ConfigLease, Option<u64>)> {
++        let account_key = self.expected_uid.map(crate::baidupcs::shared::key);
++        let credential_key = account_key.as_deref().or(self.config.config_dir.as_deref());
+         // At most one stored-credential re-login per job run, before taking
+         // `config_lease` (since `relogin` takes the write side of `cli_lock`).
+         if let Some(authenticator) = &self.authenticator
+             && !self.relogin_done
+-            && authenticator
+-                .has_credentials(self.config.config_dir.as_deref())
+-                .await
++            && authenticator.has_credentials(credential_key).await
+             && (attempt > 0
+                 || ctx.is_retry
+                 || self
+@@ -402,14 +439,22 @@ impl NetdiskUploadBackend for BaiduPcsJob<'_> {
+                 .attempt_relogin(
+                     authenticator,
+                     &self.binary_path,
+-                    &self.config,
++                    credential_key,
+                     &self.proxy,
+                     ctx,
+                 )
+                 .await;
+         }
+ 
+-        let lease = config_lease().await;
++        let lease = if let Some(uid) = self.expected_uid {
++            let guard = crate::baidupcs::cli_lock().clone().write_owned().await;
++            crate::baidupcs::shared::select(&self.binary_path, uid, &guard).await?;
++            ctx.info(format!("BaiduPCS-Go UID {uid}"));
++            // Downgrade atomically so login, logout and another su cannot interleave.
++            Arc::new(guard.downgrade())
++        } else {
++            config_lease().await
++        };
+         let active_uid = self
+             .processor
+             .command_runner
+@@ -420,6 +465,13 @@ impl NetdiskUploadBackend for BaiduPcsJob<'_> {
+                 &lease,
+             )
+             .await;
++        if let Some(expected) = self.expected_uid
++            && active_uid != Some(expected)
++        {
++            return Err(srec_core::CoreError::Validation(format!(
++                "Baidu Netdisk UID {expected} is unavailable or has changed"
++            )));
++        }
+         Ok((lease, active_uid))
+     }
+ 
+@@ -462,6 +514,13 @@ impl NetdiskCliBackend for BaiduPcsJob<'_> {
+             &self.proxy,
+         )
+         .await?;
++        if let Some(uid) = self.expected_uid
++            && crate::baidupcs::shared::who(&self.binary_path).await? != uid
++        {
++            return Err(srec_core::CoreError::validation(
++                "Baidu Netdisk account changed before upload",
++            ));
++        }
+         cmd.arg("upload");
+         cmd.args(["--policy", self.config.policy.as_arg()]);
+         if self.config.norapid {
+@@ -545,6 +604,22 @@ impl Processor for BaiduPcsProcessor {
+ 
+         let config: BaiduPcsConfig =
+             super::utils::parse_config_strict(input.config.as_deref(), "baidupcs")?;
++        let backup = self.backup(input).await?;
++        // The shared upload driver gives explicit outputs precedence over preset roots.
++        let mut routed;
++        let input = if let Some(path) = backup.path {
++            crate::baidupcs::validate_backup_path(&path)?;
++            let expanded = input.expand_placeholders(
++                &path,
++                Some(config.time_anchor.reference_time(input).as_millisecond()),
++            );
++            crate::baidupcs::validate_backup_path(&expanded)?;
++            routed = input.clone();
++            routed.outputs = vec![path];
++            &routed
++        } else {
++            input
++        };
+         let proxy = upload_target(self.routes.as_deref(), &config.proxy_route).await?;
+         let scrubber = OutputScrubber::for_target(&proxy);
+         let ctx = &ctx.scrubbing(&scrubber);
+@@ -557,6 +632,7 @@ impl Processor for BaiduPcsProcessor {
+             proxy,
+             authenticator: self.authenticator(),
+             relogin_done: false,
++            expected_uid: self.expected_uid(backup.uid).await?,
+         };
+         let result = run_netdisk_upload(input, ctx, job, start).await;
+         ProcessorOutput::scrubbed(result, &scrubber)
+diff --git a/rust-srec/crates/srec-processors/src/processors/baidupcs/cleanup.rs b/rust-srec/crates/srec-processors/src/processors/baidupcs/cleanup.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..cf62d29401eec90a56668119238f626954480279
+--- /dev/null
++++ b/rust-srec/crates/srec-processors/src/processors/baidupcs/cleanup.rs
+@@ -0,0 +1,561 @@
++use std::collections::BTreeMap;
++use std::time::{Duration, Instant};
++
++use async_trait::async_trait;
++use jiff::civil::Date;
++use regex::Regex;
++use serde::Deserialize;
++use srec_core::CoreError::Validation;
++use srec_core::CoreResult as Result;
++use srec_core::domain::processor::{ProcessorContract, Tool};
++use srec_core::domain::proxy::{OutputScrubber, ProxyRoute, upload_target};
++
++use super::{
++    BaiduPcsConfig, BaiduPcsJob, BaiduPcsProcessor, NetdiskUploadBackend, Processor,
++    ProcessorContext, ProcessorInput, ProcessorOutput, ProcessorType, process_lock,
++};
++use crate::baidupcs::{base_command, connected_command, parse_who, run_capture};
++use crate::processors::utils::parse_config_strict;
++
++#[derive(Deserialize)]
++#[serde(default)]
++struct Cleanup {
++    binary_path: Option<String>,
++    proxy_route: ProxyRoute,
++    remote_dir: String,
++    keep_days: usize,
++    max_delete_days: usize,
++    dry_run: bool,
++    passthrough: bool,
++}
++
++impl Default for Cleanup {
++    fn default() -> Self {
++        Self {
++            binary_path: None,
++            proxy_route: ProxyRoute::Inherit,
++            remote_dir: "/rust-srec/{streamer}/".into(),
++            keep_days: 7,
++            max_delete_days: 3,
++            dry_run: true,
++            passthrough: true,
++        }
++    }
++}
++
++fn safe_part(s: &str) -> bool {
++    !s.is_empty()
++        && s.trim() == s
++        && !matches!(s, "." | "..")
++        && !s.contains(['/', '\\', '*', '?', '[', ']', '{', '}'])
++        && !s.chars().any(char::is_control)
++}
++
++fn parent(template: &str, streamer: Option<&str>) -> Result<String> {
++    let mut remote = template.trim_end_matches('/').to_owned();
++    if remote.contains("{streamer}") {
++        let name = streamer
++            .filter(|n| safe_part(n))
++            .ok_or_else(|| Validation("Missing or unsafe streamer name".into()))?;
++        remote = remote.replace("{streamer}", name);
++    }
++    if !remote
++        .strip_prefix("/rust-srec/")
++        .is_some_and(|p| p.split('/').all(safe_part))
++    {
++        return Err(Validation(
++            "Cleanup requires a folder below /rust-srec/".into(),
++        ));
++    }
++    Ok(remote)
++}
++
++fn upload_parent(
++    path: &str,
++    shared: bool,
++    group_names: &[String],
++    input: &ProcessorInput,
++) -> Result<String> {
++    crate::baidupcs::validate_backup_path(path)?;
++    let invalid = || {
++        Validation(
++            "Cleanup requires an authorized folder under /rust-srec/ ending in %Y%m%d or %Y-%m-%d"
++                .into(),
++        )
++    };
++    let (base, format) = path
++        .trim_end_matches('/')
++        .rsplit_once('/')
++        .ok_or_else(invalid)?;
++    if !matches!(format, "%Y%m%d" | "%Y-%m-%d")
++        || base.contains('%')
++        || (base.contains("{streamer}") && !input.streamer_name.as_deref().is_some_and(safe_part))
++        || (base.contains("{streamer_id}") && !safe_part(&input.streamer_id))
++    {
++        return Err(invalid());
++    }
++    // Neither the fixed root nor the date directory can establish group ownership.
++    let relative = base.strip_prefix("/rust-srec/").ok_or_else(invalid)?;
++    if shared
++        && !relative
++            .split('/')
++            .any(|part| matches!(part, "{streamer}" | "{streamer_id}"))
++        && (relative.contains('{')
++            || !relative
++                .split('/')
++                .any(|part| group_names.iter().any(|name| name == part)))
++    {
++        return Err(Validation(
++            "No directory matches the group or one of its streamers".into(),
++        ));
++    }
++    let expanded = input.expand_placeholders(base, None);
++    parent(&expanded, None)
++}
++
++fn day(name: &str) -> Option<Date> {
++    let compact = match name.as_bytes() {
++        [_, _, _, _, b'-', _, _, b'-', _, _] => name.replace('-', ""),
++        _ => name.to_owned(),
++    };
++    if compact.len() != 8
++        || !compact.bytes().all(|b| b.is_ascii_digit())
++        || compact.starts_with("0000")
++    {
++        return None;
++    }
++    Date::new(
++        compact[..4].parse().ok()?,
++        compact[4..6].parse().ok()?,
++        compact[6..].parse().ok()?,
++    )
++    .ok()
++}
++
++// An incomplete list could move the retention boundary. Require the exact
++// directory, footer and row totals before constructing any removal target.
++fn plan(stdout: &str, remote: &str, keep: usize, limit: usize) -> Result<Vec<String>> {
++    let row = Regex::new(
++        r"^ *[0-9]+ +- +[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} +([^/]+)/ *$",
++    )
++    .map_err(|e| Validation(e.to_string()))?;
++    let total = Regex::new(r"文件总数: ([0-9]+), 目录总数: ([0-9]+) *$")
++        .map_err(|e| Validation(e.to_string()))?;
++    let invalid = || Validation("Incomplete or unexpected BaiduPCS-Go directory listing".into());
++    if keep == 0 || limit == 0 || parent(remote, None)? != remote {
++        return Err(Validation("Invalid cleanup limits or path".into()));
++    }
++    let mut lines = stdout.trim().lines();
++    if lines.next() != Some(format!("当前目录: {remote}").as_str())
++        || lines.next_back() != Some("----")
++    {
++        return Err(invalid());
++    }
++    let mut counts = None;
++    let mut rows = 0;
++    let mut dirs = 0;
++    let mut dates = BTreeMap::new();
++    for line in lines {
++        if let Some(c) = total.captures(line) {
++            if counts.is_some() {
++                return Err(invalid());
++            }
++            counts = Some((
++                c[1].parse::<usize>().map_err(|_| invalid())?,
++                c[2].parse::<usize>().map_err(|_| invalid())?,
++            ));
++        } else if line
++            .split_whitespace()
++            .next()
++            .is_some_and(|n| n.parse::<usize>().is_ok())
++        {
++            rows += 1;
++            if let Some(c) = row.captures(line) {
++                dirs += 1;
++                if let Some(date) = day(&c[1]) {
++                    dates
++                        .entry(date)
++                        .or_insert_with(Vec::new)
++                        .push(format!("{remote}/{}", &c[1]));
++                }
++            }
++        }
++    }
++    if counts != Some((rows - dirs, dirs)) {
++        return Err(invalid());
++    }
++    let excess = dates.len().saturating_sub(keep);
++    Ok(dates
++        .into_values()
++        .take(excess.min(limit))
++        .flatten()
++        .collect())
++}
++
++fn confirmed(output: &str, target: &str) -> bool {
++    let mut lines = output.lines().map(str::trim).filter(|s| !s.is_empty());
++    lines
++        .next()
++        .is_some_and(|l| l.starts_with("操作成功, 以下文件/目录已删除,"))
++        && lines
++            .next()
++            .is_some_and(|l| l.split_whitespace().eq(["#", "文件/目录"]))
++        && lines
++            .next()
++            .and_then(|l| l.strip_prefix('0'))
++            .is_some_and(|s| s.starts_with(char::is_whitespace) && s.trim_start() == target)
++        && lines.next().is_none()
++}
++
++pub struct BaiduPcsCleanupProcessor(pub BaiduPcsProcessor);
++
++impl BaiduPcsCleanupProcessor {
++    async fn clean(
++        &self,
++        c: Cleanup,
++        remote: String,
++        input: &ProcessorInput,
++        ctx: &ProcessorContext,
++        mut job: BaiduPcsJob<'_>,
++    ) -> Result<ProcessorOutput> {
++        let start = Instant::now();
++        let (lease, uid) = job.begin_attempt(0, ctx).await?;
++        let uid = uid.ok_or_else(|| Validation("Cannot verify Baidu Netdisk account".into()))?;
++        let dir = job.config.config_dir.as_deref();
++        let _lock = process_lock().lock().await;
++        let mut cmd = connected_command(&job.binary_path, dir, &job.proxy).await?;
++        cmd.args(["ls", "-name", &remote]);
++        let listing = run_capture(cmd, None, Duration::from_secs(60)).await?;
++        if !listing.status.success() || !listing.stderr.trim().is_empty() {
++            return Err(Validation("BaiduPCS-Go listing failed".into()));
++        }
++        let targets = plan(&listing.stdout, &remote, c.keep_days, c.max_delete_days)?;
++        ctx.info(format!(
++            "BaiduPCS-Go UID {uid}, {remote}, keep {} days, {} folders selected, dry_run={}",
++            c.keep_days,
++            targets.len(),
++            c.dry_run
++        ));
++        for target in targets {
++            let (base, name) = target
++                .rsplit_once('/')
++                .ok_or_else(|| Validation("Missing parent".into()))?;
++            if base != remote || day(name).is_none() || parent(base, None)? != base {
++                return Err(Validation("Unsafe cleanup target".into()));
++            }
++            if c.dry_run {
++                ctx.info(format!("Would delete {target}"));
++                continue;
++            }
++            let mut cmd = connected_command(&job.binary_path, dir, &job.proxy).await?;
++            // The in-process login lock cannot prevent an external CLI from
++            // switching the active account between listing and deletion.
++            let mut who = base_command(&job.binary_path, dir);
++            who.arg("who");
++            let identity = run_capture(who, None, Duration::from_secs(10)).await?;
++            if !identity.status.success()
++                || parse_who(&identity.combined()).map(|a| a.uid) != Some(uid)
++            {
++                return Err(Validation(
++                    "Baidu Netdisk account changed during cleanup".into(),
++                ));
++            }
++            ctx.info(format!("Deleting {target}"));
++            cmd.args(["rm", &target]);
++            let output = run_capture(cmd, None, Duration::from_secs(90)).await?;
++            if !output.status.success() || !confirmed(&output.combined(), &target) {
++                return Err(Validation(format!("Deletion not confirmed for {target}")));
++            }
++            ctx.info(format!("Deleted {target}"));
++        }
++        drop(lease);
++        Ok(Self::completed(&c, input, start))
++    }
++
++    fn completed(c: &Cleanup, input: &ProcessorInput, start: Instant) -> ProcessorOutput {
++        ProcessorOutput {
++            outputs: if c.passthrough {
++                input.inputs.clone()
++            } else {
++                Vec::new()
++            },
++            succeeded_inputs: input.inputs.clone(),
++            duration_secs: start.elapsed().as_secs_f64(),
++            ..Default::default()
++        }
++    }
++}
++
++#[async_trait]
++impl Processor for BaiduPcsCleanupProcessor {
++    fn contract(&self) -> ProcessorContract {
++        self.0.contract()
++    }
++    fn tool_command(&self, tool: Tool, config: Option<&str>) -> Option<String> {
++        self.0.tool_command(tool, config)
++    }
++    fn processor_type(&self) -> ProcessorType {
++        ProcessorType::Upload
++    }
++    fn runs_one_at_a_time(&self) -> bool {
++        true
++    }
++    fn job_types(&self) -> Vec<&'static str> {
++        vec!["baidupcs_cleanup"]
++    }
++    fn name(&self) -> &'static str {
++        "BaiduPcsCleanupProcessor"
++    }
++    async fn process(
++        &self,
++        input: &ProcessorInput,
++        ctx: &ProcessorContext,
++    ) -> Result<ProcessorOutput> {
++        let start = Instant::now();
++        let c: Cleanup = parse_config_strict(input.config.as_deref(), "baidupcs_cleanup")?;
++        let backup = self.0.backup(input).await?;
++        let remote = match backup.path.as_deref() {
++            Some(path) => upload_parent(path, backup.shared_path, &backup.group_names, input),
++            None => parent(&c.remote_dir, input.streamer_name.as_deref()),
++        };
++        let remote = match remote {
++            Ok(remote) => remote,
++            Err(Validation(reason)) => {
++                ctx.warn(format!("Baidu Netdisk cleanup skipped: {reason}"));
++                return Ok(Self::completed(&c, input, start));
++            }
++            Err(error) => return Err(error),
++        };
++        let config = BaiduPcsConfig {
++            binary_path: c.binary_path.clone(),
++            ..Default::default()
++        };
++        let proxy = upload_target(self.0.routes.as_deref(), &c.proxy_route).await?;
++        let scrubber = OutputScrubber::for_target(&proxy);
++        let job = BaiduPcsJob {
++            processor: &self.0,
++            binary_path: self.0.binary_for(&config).to_owned(),
++            config,
++            proxy,
++            authenticator: self.0.authenticator(),
++            relogin_done: false,
++            expected_uid: self.0.expected_uid(backup.uid).await?,
++        };
++        ProcessorOutput::scrubbed(
++            self.clean(c, remote, input, &ctx.scrubbing(&scrubber), job)
++                .await,
++            &scrubber,
++        )
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn rejects_root_traversal_and_unresolved_names() {
++        let input = ProcessorInput::default().with_streamer_name("Anna");
++        let names = vec![
++            "不会捏蓝".to_owned(),
++            "队友".to_owned(),
++            "rust-srec".to_owned(),
++        ];
++        for base in [
++            "/rust-srec/不会捏蓝",
++            "/rust-srec/游戏区/队友/backup",
++            "/rust-srec/{streamer}",
++        ] {
++            assert!(upload_parent(&format!("{base}/%Y-%m-%d/"), true, &names, &input).is_ok());
++        }
++        for base in [
++            "/rust-srec/不会捏蓝2",
++            "/rust-srec/别的队友",
++            "/rust-srec/其他组",
++            "/rust-srec/队友/..",
++            "/rust-srec",
++            "/other/队友",
++        ] {
++            assert!(upload_parent(&format!("{base}/%Y%m%d"), true, &names, &input).is_err());
++        }
++        for unsafe_path in [
++            "/rust-srec/%Y%m%d",
++            "/rust-srec/team/%Y%m%d",
++            "/other/{streamer}/%Y%m%d",
++            "/rust-srec/{streamer}/%Y-%m",
++            "/rust-srec/{streamer}/../%Y%m%d",
++            "/rust-srec/{streamer}/%Y/%Y%m%d",
++            "/rust-srec/{streamer}/%Y%m%d/sub",
++        ] {
++            assert!(
++                upload_parent(unsafe_path, true, &[], &input).is_err(),
++                "{unsafe_path}"
++            );
++        }
++        assert_eq!(
++            upload_parent("/rust-srec/team/Anna/%Y%m%d", false, &[], &input).unwrap(),
++            "/rust-srec/team/Anna"
++        );
++        for bad in [
++            "/rust-srec",
++            "/rust-srec/",
++            "/rust-srec//name",
++            "/else/name",
++            "/rust-srec/a/..",
++            "/rust-srec/a/*",
++            "/rust-srec/{streamer}",
++        ] {
++            assert!(parent(bad, None).is_err(), "{bad}");
++        }
++        for name in ["", "..", "a/b", "a\\b", "a\n", "?", "{streamer}"] {
++            assert!(parent("/rust-srec/{streamer}", Some(name)).is_err());
++        }
++        assert_eq!(
++            parent("/rust-srec/{streamer}/回放/", Some("主播")).unwrap(),
++            "/rust-srec/主播/回放"
++        );
++    }
++
++    #[test]
++    fn counts_distinct_recording_dates_and_rejects_incomplete_lists() {
++        let path = "/rust-srec/a";
++        let mut list = format!("当前目录: {path}\n");
++        for (i, name) in [
++            "2026-11-03",
++            "20260201",
++            "2026-02-01",
++            "20260229",
++            "2026-06-30",
++            "notes",
++            "20332140",
++            "20261201",
++        ]
++        .iter()
++        .enumerate()
++        {
++            list.push_str(&format!("{i} - 2026-12-15 12:34:56 {name}/\n"));
++        }
++        list.push_str("8 1KB 2026-12-15 12:34:56 20250101\n文件总数: 1, 目录总数: 8\n----");
++        assert_eq!(
++            plan(&list, path, 2, 1).unwrap(),
++            ["/rust-srec/a/20260201", "/rust-srec/a/2026-02-01"]
++        );
++        assert_eq!(plan(&list, path, 3, 10).unwrap().len(), 2);
++        assert!(plan(&list, path, 4, 3).unwrap().is_empty());
++        assert!(plan(&list, path, 0, 3).is_err());
++        assert!(plan(&list, path, 1, 0).is_err());
++        assert!(plan(&list.replace("目录总数: 8", "目录总数: 9"), path, 1, 3).is_err());
++        assert!(plan(list.trim_end_matches("----"), path, 1, 3).is_err());
++        assert!(plan(&list, "/rust-srec/b", 1, 3).is_err());
++        assert!(plan(&list.replace(path, "/rust-srec"), "/rust-srec", 1, 3).is_err());
++        assert!(!confirmed(
++            "操作成功, 以下文件/目录已删除,\n# 文件/目录\n0 /rust-srec/a",
++            "/rust-srec/a/20260201"
++        ));
++    }
++
++    #[cfg(unix)]
++    #[tokio::test]
++    async fn shared_accounts_switch_and_verify_before_listing_and_removal() {
++        use std::os::unix::fs::PermissionsExt;
++        let tmp = tempfile::tempdir().unwrap();
++        let exe = tmp.path().join("mock-pcs");
++        struct Assigned(u64);
++        #[async_trait]
++        impl crate::baidupcs::BackupAccounts for Assigned {
++            async fn resolve_backup(
++                &self,
++                _streamer: &str,
++                _session: &str,
++            ) -> Result<crate::baidupcs::BackupSettings> {
++                Ok(crate::baidupcs::BackupSettings {
++                    uid: Some(self.0),
++                    path: Some("/rust-srec/game/不会捏蓝/%Y-%m-%d/".into()),
++                    group_names: if self.0 == 777 {
++                        Vec::new()
++                    } else {
++                        vec!["不会捏蓝".into()]
++                    },
++                    shared_path: true,
++                })
++            }
++        }
++        let processor_for = |uid| {
++            BaiduPcsCleanupProcessor(
++                BaiduPcsProcessor::new().with_accounts(std::sync::Arc::new(Assigned(uid))),
++            )
++        };
++        let current = tmp.path().join("uid");
++        let log = tmp.path().join("removed");
++        std::fs::write(&current, "456").unwrap();
++        std::fs::write(
++            &exe,
++            r#"#!/bin/sh
++set -eu
++dir=$(dirname "$0")
++test "${BAIDUPCS_GO_CONFIG_DIR:-}" != /obsolete
++case "$1" in
++who) echo "uid: $(cat "$dir/uid")" ;;
++su) if test "$2" != 999; then printf %s "$2" > "$dir/uid"; fi ;;
++ls) test "$2" = -name
++    cat "$dir/uid" >> "$dir/listed"
++    if test -e "$dir/switch"; then echo 456 > "$dir/uid"; fi
++    echo "当前目录: $3"
++    echo '0 - 2026-01-01 10:00:00 2026-01-01/'
++    echo '1 - 2026-01-02 10:00:00 2026-01-02/'
++    echo '文件总数: 0, 目录总数: 2'
++    echo '----' ;;
++rm) echo "$2" >> "$dir/removed"
++    echo '操作成功, 以下文件/目录已删除,'
++    echo '# 文件/目录'
++    echo "0 $2" ;;
++*) exit 1 ;;
++esac
++"#,
++        )
++        .unwrap();
++        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
++        let processor = processor_for(123);
++        let ctx = ProcessorContext::noop("cleanup");
++        let mut config = serde_json::json!({"binary_path":exe,"config_file":"/obsolete/pcs_config.json","keep_days":1});
++        let input = ProcessorInput::default().with_streamer_name("a");
++        processor
++            .process(&input.clone().with_config(config.to_string()), &ctx)
++            .await
++            .unwrap();
++        assert!(!log.exists());
++        assert_eq!(std::fs::read_to_string(&current).unwrap(), "123");
++        let preview = input.clone().with_config(config.to_string());
++        processor_for(456).process(&preview, &ctx).await.unwrap();
++        assert_eq!(std::fs::read_to_string(&current).unwrap(), "456");
++        assert!(processor_for(999).process(&preview, &ctx).await.is_err());
++        assert_eq!(
++            std::fs::read_to_string(tmp.path().join("listed")).unwrap(),
++            "123456"
++        );
++        config["dry_run"] = false.into();
++        let mut input = input.with_config(config.to_string());
++        input.inputs.push("local.flv".into());
++        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
++        let mut skip_ctx = ProcessorContext::noop("skip");
++        skip_ctx.log_sink = super::super::super::traits::JobLogSink::new(tx, Default::default());
++        let skipped = processor_for(777).process(&input, &skip_ctx).await.unwrap();
++        assert_eq!(skipped.outputs, input.inputs);
++        assert!(rx.try_recv().unwrap().message.contains("cleanup skipped"));
++        assert!(!log.exists());
++        assert_eq!(std::fs::read_to_string(&current).unwrap(), "456");
++        assert_eq!(
++            std::fs::read_to_string(tmp.path().join("listed")).unwrap(),
++            "123456"
++        );
++        let out = processor.process(&input, &ctx).await.unwrap();
++        assert_eq!(out.outputs, input.inputs);
++        std::fs::write(tmp.path().join("switch"), "").unwrap();
++        let err = processor.process(&input, &ctx).await.unwrap_err();
++        assert!(err.to_string().contains("account changed"));
++        assert_eq!(
++            std::fs::read_to_string(&log).unwrap(),
++            "/rust-srec/game/不会捏蓝/2026-01-01\n"
++        );
++    }
++}
+diff --git a/rust-srec/crates/srec-processors/src/processors/baidupcs/tests.rs b/rust-srec/crates/srec-processors/src/processors/baidupcs/tests.rs
+index 596862a1823720746f10277d3856b24378d1f730..0a8762501c45909efa715b16f6878c894500adb3 100644
+--- a/rust-srec/crates/srec-processors/src/processors/baidupcs/tests.rs
++++ b/rust-srec/crates/srec-processors/src/processors/baidupcs/tests.rs
+@@ -202,7 +202,7 @@ async fn upload_command_shape_env_and_success() {
+     assert!(
+         runner.envs()[0]
+             .iter()
+-            .any(|(key, value)| key == "BAIDUPCS_GO_CONFIG_DIR" && value == "/cfg/bpcs")
++            .all(|(key, _)| key != "BAIDUPCS_GO_CONFIG_DIR")
+     );
+     assert_eq!(output.uploads.len(), 2);
+     assert!(
+@@ -1797,3 +1797,62 @@ async fn mid_upload_or_pre_cleanup_file_modification_reuploads_and_never_deletes
+         "kept file stays in outputs"
+     );
+ }
++
++#[cfg(unix)]
++#[tokio::test]
++async fn assigned_path_overrides_job_and_preset_and_uses_recording_date() {
++    use crate::baidupcs::{BackupAccounts, BackupSettings};
++    use std::os::unix::fs::PermissionsExt;
++    struct Assigned;
++    #[async_trait]
++    impl BackupAccounts for Assigned {
++        async fn resolve_backup(&self, _: &str, _: &str) -> Result<BackupSettings> {
++            Ok(BackupSettings {
++                uid: Some(123),
++                path: Some("/rust-srec/Game/{streamer}/%Y%m%d/".into()),
++                shared_path: true,
++                ..Default::default()
++            })
++        }
++    }
++    let tmp = tempfile::tempdir().unwrap();
++    let exe = tmp.path().join("pcs");
++    std::fs::write(&exe, "#!/bin/sh\necho 'uid: 123'\n").unwrap();
++    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
++    let file = tmp.path().join("a.flv");
++    std::fs::write(&file, b"fixture").unwrap();
++    let local = file.to_string_lossy().into_owned();
++    let created_at = utc_datetime(2026, 8, 5, 12, 0, 0);
++    let expected = format!(
++        "/rust-srec/Game/Anna/{}",
++        pipeline_common::expand_path_template_at("%Y%m%d", Some(created_at.as_millisecond()))
++    );
++    let runner = Arc::new(
++        MockBaiduPcsCommandRunner::new(vec![MockAttempt {
++            exit_ok: true,
++            lines: vec![
++                queue_line(1, &local),
++                success_line(1, &format!("{expected}/a.flv")),
++                finished_line(),
++            ],
++        }])
++        .with_active_uid(Some(123)),
++    );
++    let processor =
++        MockBaiduPcsCommandRunner::processor(runner.clone()).with_accounts(Arc::new(Assigned));
++    let input = ProcessorInput {
++        inputs: vec![local],
++        outputs: vec!["/job".into()],
++        config: Some(
++            serde_json::json!({"destination_root":"/preset","binary_path":exe}).to_string(),
++        ),
++        streamer_name: Some("Anna".into()),
++        created_at,
++        ..Default::default()
++    };
++    processor
++        .process(&input, &ProcessorContext::noop("assigned"))
++        .await
++        .unwrap();
++    assert_eq!(runner.commands()[0].last(), Some(&expected));
++}
+diff --git a/rust-srec/frontend/src/api/schemas/baidupcs.ts b/rust-srec/frontend/src/api/schemas/baidupcs.ts
+index 3790fc31139c44ca1b55fe1ef6702e6ce94ad5b9..7f42e660459912517a8e4f46632d1904dc3e46b7 100644
+--- a/rust-srec/frontend/src/api/schemas/baidupcs.ts
++++ b/rust-srec/frontend/src/api/schemas/baidupcs.ts
+@@ -6,7 +6,7 @@ import { z } from 'zod';
+ 
+ export const BaiduPcsToolRequestSchema = z.object({
+   binary_path: z.string().optional(),
+-  config_dir: z.string().optional(),
++  uid: z.string().regex(/^\d+$/).optional(),
+ });
+ 
+ export const BaiduPcsStatusResponseSchema = z.object({
+@@ -28,7 +28,6 @@ export const BaiduPcsLoginRequestSchema = z.object({
+   stoken: z.string().optional(),
+   cookies: z.string().optional(),
+   binary_path: z.string().optional(),
+-  config_dir: z.string().optional(),
+   remember: z.boolean().optional(),
+ });
+ 
+diff --git a/rust-srec/frontend/src/components/pipeline/presets/processors/backup-accounts.tsx b/rust-srec/frontend/src/components/pipeline/presets/processors/backup-accounts.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..cafb989d2487d2074e33324fca14e84e9c34b216
+--- /dev/null
++++ b/rust-srec/frontend/src/components/pipeline/presets/processors/backup-accounts.tsx
+@@ -0,0 +1,129 @@
++import { useState } from 'react';
++import { useQuery } from '@tanstack/react-query';
++import { Trans } from '@lingui/react/macro';
++import { Plus, RefreshCw } from 'lucide-react';
++import { z } from 'zod';
++import { Button } from '@/components/ui/button';
++import {
++  Table,
++  TableBody,
++  TableCell,
++  TableHead,
++  TableHeader,
++  TableRow,
++} from '@/components/ui/table';
++import { biliupAction } from '@/server/functions/biliup';
++import { BaiduPcsAccountCard } from './baidupcs-config-form';
++import { BaiduPcsLoginDialog } from './baidupcs-login-dialog';
++
++const schema = z.object({
++  uid: z.string(),
++  name: z.string(),
++  active: z.boolean(),
++});
++export function useBackups() {
++  return useQuery({
++    queryKey: ['biliup', 'backups'],
++    queryFn: async () =>
++      z
++        .array(schema)
++        .parse(await biliupAction({ data: { action: 'backups' } })),
++    retry: false,
++  });
++}
++
++export function BackupAccounts() {
++  const list = useBackups();
++  const [open, setOpen] = useState(false);
++  const [selected, select] = useState<string>();
++  return (
++    <section className="space-y-4">
++      <div className="overflow-hidden rounded-xl border bg-card-surface">
++        <div className="flex flex-wrap items-center gap-3 p-4">
++          <h2 className="mr-auto text-sm font-semibold">
++            <Trans>Baidu Netdisk</Trans>
++          </h2>
++          <Button
++            size="sm"
++            variant="outline"
++            disabled={list.isFetching}
++            onClick={() => void list.refetch()}
++          >
++            <RefreshCw />
++            <Trans>Refresh</Trans>
++          </Button>
++          <Button size="sm" onClick={() => setOpen(true)}>
++            <Plus />
++            <Trans>Add account</Trans>
++          </Button>
++        </div>
++        <p className="px-4 pb-4 text-xs text-muted-foreground">
++          <Trans>
++            All accounts share the default pcs_config.json and upload settings.
++            With multiple accounts, select a backup account for each group or
++            ungrouped streamer.
++          </Trans>
++        </p>
++        {list.error && (
++          <p className="p-3 text-destructive">{list.error.message}</p>
++        )}
++        <Table className="border-t [&_td]:px-4 [&_th]:px-4">
++          <TableHeader className="bg-muted/50">
++            <TableRow>
++              <TableHead>
++                <Trans>Account name</Trans>
++              </TableHead>
++              <TableHead>UID</TableHead>
++              <TableHead className="text-right">
++                <Trans>Actions</Trans>
++              </TableHead>
++            </TableRow>
++          </TableHeader>
++          <TableBody>
++            {list.data?.map((account) => (
++              <TableRow key={account.uid}>
++                <TableCell className="font-medium">
++                  {account.name || '—'}
++                </TableCell>
++                <TableCell>{account.uid}</TableCell>
++                <TableCell className="text-right">
++                  <Button
++                    variant="outline"
++                    size="sm"
++                    aria-expanded={selected === account.uid}
++                    onClick={() =>
++                      select(selected === account.uid ? undefined : account.uid)
++                    }
++                  >
++                    {selected === account.uid ? (
++                      <Trans>Close</Trans>
++                    ) : (
++                      <Trans>Manage</Trans>
++                    )}
++                  </Button>
++                </TableCell>
++              </TableRow>
++            ))}
++            {list.data?.length === 0 && (
++              <TableRow>
++                <TableCell
++                  colSpan={3}
++                  className="h-24 text-center text-muted-foreground"
++                >
++                  <Trans>
++                    Add a Baidu Netdisk account to assign it to groups or
++                    streamers.
++                  </Trans>
++                </TableCell>
++              </TableRow>
++            )}
++          </TableBody>
++        </Table>
++      </div>
++      {selected && list.data?.some((a) => a.uid === selected) && (
++        <BaiduPcsAccountCard uid={selected} key={selected} />
++      )}
++      <BaiduPcsLoginDialog open={open} onOpenChange={setOpen} />
++    </section>
++  );
++}
+diff --git a/rust-srec/frontend/src/components/pipeline/presets/processors/baidupcs-config-form.tsx b/rust-srec/frontend/src/components/pipeline/presets/processors/baidupcs-config-form.tsx
+index ec1546656f9172dfed8dbfe838b489464eb02685..79c52fb54ed8c28ff28407629de29ec728b81ac4 100644
+--- a/rust-srec/frontend/src/components/pipeline/presets/processors/baidupcs-config-form.tsx
++++ b/rust-srec/frontend/src/components/pipeline/presets/processors/baidupcs-config-form.tsx
+@@ -9,7 +9,10 @@ import { Cloud, CloudUpload, Settings2 } from 'lucide-react';
+ import { Trans } from '@lingui/react/macro';
+ import { useLingui } from '@lingui/react';
+ import { msg } from '@lingui/core/macro';
+-import { BaiduPcsConfigSchema } from '../processor-schemas';
++import {
++  BaiduPcsConfigSchema,
++  BaiduPcsCleanupConfigSchema,
++} from '../processor-schemas';
+ import {
+   ProcessorConfigFormProps,
+   useProcessorFieldPath,
+@@ -62,21 +65,15 @@ const BEHAVIOR_FIELDS: ReadonlyArray<keyof BaiduPcsConfig> = [
+ 
+ const TOOL_FIELDS: ReadonlyArray<keyof BaiduPcsConfig> = [
+   'binary_path',
+-  'config_dir',
+   'args',
+ ];
+ 
+-/**
+- * Live BaiduPCS-Go binary + login-session status with login/logout actions.
+- * Re-probes when the form's binary/config-dir overrides change, since those
+- * select which session the upload processor will use.
+- */
+-function BaiduPcsAccountCard({
++export function BaiduPcsAccountCard({
+   binaryPath,
+-  configDir,
++  uid,
+ }: {
+   binaryPath?: string;
+-  configDir?: string;
++  uid?: string;
+ }) {
+   const { i18n } = useLingui();
+   const queryClient = useQueryClient();
+@@ -84,16 +81,19 @@ function BaiduPcsAccountCard({
+ 
+   const overrides = {
+     binary_path: binaryPath?.trim() || undefined,
+-    config_dir: configDir?.trim() || undefined,
++    uid,
+   };
+-  const probedOverrides = useDebouncedToolOverrides(binaryPath, configDir);
++  const probedOverrides = useDebouncedToolOverrides(binaryPath, undefined);
+ 
+   const statusQuery = useQuery({
+     queryKey: queryKeys.baiduPcs.status(
+       probedOverrides.binary_path ?? '',
+-      probedOverrides.config_dir ?? '',
++      uid ?? '',
+     ),
+-    queryFn: () => getBaiduPcsStatus({ data: probedOverrides }),
++    queryFn: () =>
++      getBaiduPcsStatus({
++        data: { binary_path: probedOverrides.binary_path, uid },
++      }),
+     staleTime: 30_000,
+     refetchOnWindowFocus: false,
+   });
+@@ -107,6 +107,7 @@ function BaiduPcsAccountCard({
+         toast.error(result.message || i18n._(msg`Baidu Netdisk logout failed`));
+       }
+       void queryClient.invalidateQueries({ queryKey: queryKeys.baiduPcs.all });
++      void queryClient.invalidateQueries({ queryKey: ['biliup', 'backups'] });
+     },
+     onError: (error) => {
+       toast.error(
+@@ -169,7 +170,6 @@ function BaiduPcsAccountCard({
+           open={loginOpen}
+           onOpenChange={setLoginOpen}
+           binaryPath={overrides.binary_path}
+-          configDir={overrides.config_dir}
+         />
+       }
+     />
+@@ -183,23 +183,16 @@ export function BaiduPcsConfigForm({
+   const { i18n } = useLingui();
+   const fieldPath = useProcessorFieldPath<BaiduPcsConfig>(pathPrefix);
+ 
+-  const [binaryPath, configDir, args] = useWatch({
++  const [binaryPath, args] = useWatch({
+     control,
+-    name: [
+-      fieldPath('binary_path'),
+-      fieldPath('config_dir'),
+-      fieldPath('args'),
+-    ],
+-  }) as [string | undefined, string | undefined, string[] | undefined];
++    name: [fieldPath('binary_path'), fieldPath('args')],
++  }) as [string | undefined, string[] | undefined];
+ 
+   const toolSummary = useMemo<DisclosureSummaryChip[]>(() => {
+     const chips: DisclosureSummaryChip[] = [];
+     if (binaryPath?.trim()) {
+       chips.push({ label: binaryPath.trim(), modified: true });
+     }
+-    if (configDir?.trim()) {
+-      chips.push({ label: i18n._(msg`Custom config dir`), modified: true });
+-    }
+     const count = Array.isArray(args) ? args.length : 0;
+     if (count > 0) {
+       chips.push({
+@@ -211,7 +204,7 @@ export function BaiduPcsConfigForm({
+       chips.push({ label: i18n._(msg`Default paths`) });
+     }
+     return chips;
+-  }, [i18n, binaryPath, configDir, args]);
++  }, [i18n, binaryPath, args]);
+ 
+   return (
+     <ProcessorFormRoot
+@@ -219,7 +212,7 @@ export function BaiduPcsConfigForm({
+       control={control}
+       pathPrefix={pathPrefix}
+     >
+-      <BaiduPcsAccountCard binaryPath={binaryPath} configDir={configDir} />
++      <BaiduPcsAccountCard binaryPath={binaryPath} />
+ 
+       <ProcessorOptionsToolbar />
+ 
+@@ -363,25 +356,6 @@ export function BaiduPcsConfigForm({
+               placeholder="BaiduPCS-Go"
+               className="font-mono text-xs"
+             />
+-            <ProcessorTextField
+-              control={control}
+-              name={fieldPath('config_dir')}
+-              label={<Trans>Config Directory (Optional)</Trans>}
+-              hint={
+-                <FieldHint label={i18n._(msg`Config Directory help`)}>
+-                  <p>
+-                    <Trans>
+-                      Directory holding BaiduPCS-Go's login session
+-                      (BAIDUPCS_GO_CONFIG_DIR). Logging in via the account card
+-                      above stores the session in the same directory configured
+-                      here.
+-                    </Trans>
+-                  </p>
+-                </FieldHint>
+-              }
+-              placeholder={i18n._(msg`e.g. /app/config/BaiduPCS-Go`)}
+-              className="font-mono text-xs"
+-            />
+           </div>
+           <ProcessorListField
+             control={control}
+@@ -395,3 +369,98 @@ export function BaiduPcsConfigForm({
+     </ProcessorFormRoot>
+   );
+ }
++
++export function BaiduPcsCleanupConfigForm({
++  control,
++  pathPrefix,
++}: ProcessorConfigFormProps) {
++  const fieldPath =
++    useProcessorFieldPath<z.infer<typeof BaiduPcsCleanupConfigSchema>>(
++      pathPrefix,
++    );
++  const binaryPath = useWatch({ control, name: fieldPath('binary_path') }) as
++    | string
++    | undefined;
++  return (
++    <ProcessorFormRoot
++      schema={BaiduPcsCleanupConfigSchema}
++      control={control}
++      pathPrefix={pathPrefix}
++    >
++      <BaiduPcsAccountCard binaryPath={binaryPath} />
++      <ProcessorOptionsToolbar />
++      <ProcessorBentoGrid>
++        <ProcessorSection
++          icon={Cloud}
++          title={<Trans>Baidu Netdisk cleanup</Trans>}
++          fields={[
++            'remote_dir',
++            'keep_days',
++            'max_delete_days',
++            'dry_run',
++            'passthrough',
++          ]}
++        >
++          <ProcessorTextField
++            control={control}
++            name={fieldPath('remote_dir')}
++            label={<Trans>Remote recording folder</Trans>}
++            placeholder="/rust-srec/{streamer}/"
++            description={
++              <Trans>
++                Only YYYY-MM-DD or YYYYMMDD folders inside a recording folder
++                under /rust-srec/ can be removed. An unsafe path skips cleanup
++                with a warning.
++              </Trans>
++            }
++          />
++          <ProcessorNumberField
++            control={control}
++            name={fieldPath('keep_days')}
++            min={1}
++            step={1}
++            label={<Trans>Recording days to keep</Trans>}
++            description={<Trans>Days without recordings do not count.</Trans>}
++          />
++          <ProcessorNumberField
++            control={control}
++            name={fieldPath('max_delete_days')}
++            min={1}
++            step={1}
++            label={<Trans>Maximum days to delete per run</Trans>}
++          />
++          <ProcessorFlagField
++            control={control}
++            name={fieldPath('dry_run')}
++            title={<Trans>Preview only</Trans>}
++            description={
++              <Trans>
++                Check the job log first. Turning this off deletes the oldest
++                date folders and everything inside them.
++              </Trans>
++            }
++          />
++          <ProcessorFlagField
++            control={control}
++            name={fieldPath('passthrough')}
++            title={<Trans>Pass input files to the next step</Trans>}
++            description={<Trans>Cleanup never removes local files.</Trans>}
++          />
++        </ProcessorSection>
++        <ProcessorSection
++          icon={Settings2}
++          title={<Trans>Baidu Netdisk Account</Trans>}
++          fields={['binary_path']}
++        >
++          <ProcessorTextField
++            control={control}
++            name={fieldPath('binary_path')}
++            label={<Trans>BaiduPCS-Go Executable (Optional)</Trans>}
++            placeholder="BaiduPCS-Go"
++          />
++        </ProcessorSection>
++      </ProcessorBentoGrid>
++      <UploadProxySection control={control} name={fieldPath('proxy_route')} />
++    </ProcessorFormRoot>
++  );
++}
+diff --git a/rust-srec/frontend/src/components/pipeline/presets/processors/baidupcs-login-dialog.tsx b/rust-srec/frontend/src/components/pipeline/presets/processors/baidupcs-login-dialog.tsx
+index 114006b8f69f698130a7e893ca2f4b212ba1b470..55eaa064c7bfd0ebd7f1fa9bc90f13b50beffaff 100644
+--- a/rust-srec/frontend/src/components/pipeline/presets/processors/baidupcs-login-dialog.tsx
++++ b/rust-srec/frontend/src/components/pipeline/presets/processors/baidupcs-login-dialog.tsx
+@@ -26,7 +26,6 @@ interface BaiduPcsLoginDialogProps {
+   open: boolean;
+   onOpenChange: (open: boolean) => void;
+   binaryPath?: string;
+-  configDir?: string;
+ }
+ 
+ /**
+@@ -39,7 +38,6 @@ export function BaiduPcsLoginDialog({
+   open,
+   onOpenChange,
+   binaryPath,
+-  configDir,
+ }: BaiduPcsLoginDialogProps) {
+   const { i18n } = useLingui();
+   const queryClient = useQueryClient();
+@@ -66,7 +64,6 @@ export function BaiduPcsLoginDialog({
+           bduss: mode === 'bduss' ? bduss.trim() || undefined : undefined,
+           stoken: mode === 'bduss' ? stoken.trim() || undefined : undefined,
+           binary_path: binaryPath || undefined,
+-          config_dir: configDir || undefined,
+           remember,
+         },
+       }),
+@@ -91,6 +88,7 @@ export function BaiduPcsLoginDialog({
+         void queryClient.invalidateQueries({
+           queryKey: queryKeys.baiduPcs.all,
+         });
++        void queryClient.invalidateQueries({ queryKey: ['biliup', 'backups'] });
+         onOpenChange(false);
+       } else {
+         toast.error(result.message || i18n._(msg`Baidu Netdisk login failed`));
+diff --git a/rust-srec/src/services/baidupcs_auth.rs b/rust-srec/src/services/baidupcs_auth.rs
+index f1c5fb415066990ec4cbeef4ec31efdd4e00e822..5e036924f718b0f1bd1105e9e08b6fb45fb563b4 100644
+--- a/rust-srec/src/services/baidupcs_auth.rs
++++ b/rust-srec/src/services/baidupcs_auth.rs
+@@ -178,7 +178,7 @@ impl BaiduPcsAuthenticator for StoredLoginAuthenticator {
+             let lease = Arc::new(cli_lock().clone().write_owned().await);
+             run_login(
+                 binary_path,
+-                config_dir,
++                config_dir.filter(|value| !value.starts_with("baidupcs:uid:")),
+                 proxy,
+                 &material,
+                 LOGIN_TIMEOUT,

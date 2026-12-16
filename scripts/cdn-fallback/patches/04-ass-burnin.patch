@@ -1,0 +1,506 @@
+diff --git a/rust-srec/crates/srec-processors/src/processors/ass_burnin.rs b/rust-srec/crates/srec-processors/src/processors/ass_burnin.rs
+index 052b056c5e4b2e567f23bc75aa8a050e60ae2eb6..6873abb913242c051b9fdc867e1817889deec6f3 100644
+--- a/rust-srec/crates/srec-processors/src/processors/ass_burnin.rs
++++ b/rust-srec/crates/srec-processors/src/processors/ass_burnin.rs
+@@ -10,6 +10,7 @@ use async_trait::async_trait;
+ use serde::{Deserialize, Serialize};
+ use std::collections::{HashMap, HashSet};
+ use std::path::Path;
++use std::time::Duration;
+ use tokio::process::Command;
+ use tracing::{debug, info};
+ 
+@@ -56,6 +57,23 @@ pub enum AssMatchStrategy {
+     Stem,
+ }
+ 
++#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
++#[serde(rename_all = "snake_case")]
++pub enum BurnInRateControl {
++    #[default]
++    Quality,
++    Fixed,
++    Source,
++}
++
++fn default_max_bitrate_kbps() -> u32 {
++    21_000
++}
++
++fn default_output_suffix() -> String {
++    "_burnin".to_owned()
++}
++
+ /// Configuration for ASS burn-in.
+ #[derive(Debug, Clone, Serialize, Deserialize)]
+ pub struct AssBurnInConfig {
+@@ -93,6 +111,18 @@ pub struct AssBurnInConfig {
+     #[serde(default)]
+     pub output_extension: Option<String>,
+ 
++    #[serde(default = "default_output_suffix")]
++    pub output_suffix: String,
++
++    #[serde(default)]
++    pub rate_control: BurnInRateControl,
++
++    #[serde(default = "default_max_bitrate_kbps")]
++    pub max_bitrate_kbps: u32,
++
++    #[serde(default)]
++    pub encoder_threads: Option<u16>,
++
+     /// Video encoder for burn-in output (defaults to libx264).
+     #[serde(default)]
+     pub video_codec: Option<String>,
+@@ -152,6 +182,10 @@ impl Default for AssBurnInConfig {
+             passthrough_inputs: true,
+             exclude_ass_from_passthrough: false,
+             output_extension: None,
++            output_suffix: default_output_suffix(),
++            rate_control: BurnInRateControl::Quality,
++            max_bitrate_kbps: default_max_bitrate_kbps(),
++            encoder_threads: None,
+             video_codec: Some("libx264".to_string()),
+             audio_codec: Some("copy".to_string()),
+             video_bitrate: None,
+@@ -213,11 +247,42 @@ impl AssBurnInProcessor {
+         }
+     }
+ 
++    async fn probe_video_bitrate(video_path: &str) -> Option<u64> {
++        let ffprobe = srec_core::utils::tools::resolve(None, "FFPROBE_PATH", "ffprobe");
++        let mut cmd = process_utils::tokio_command(ffprobe);
++        cmd.kill_on_drop(true).args([
++            "-v",
++            "error",
++            "-select_streams",
++            "v:0",
++            "-show_entries",
++            "stream=bit_rate",
++            "-of",
++            "default=noprint_wrappers=1:nokey=1",
++            "-i",
++            video_path,
++        ]);
++        let output = tokio::time::timeout(Duration::from_secs(15), cmd.output())
++            .await
++            .ok()?
++            .ok()?;
++        if !output.status.success() {
++            return None;
++        }
++        let bps = std::str::from_utf8(&output.stdout)
++            .ok()?
++            .trim()
++            .parse::<u64>()
++            .ok()?;
++        (bps >= 1000).then_some(bps / 1000)
++    }
++
+     fn build_args(
+         video_path: &str,
+         ass_path: &str,
+         output_path: &str,
+         config: &AssBurnInConfig,
++        source_kbps: Option<u64>,
+     ) -> Vec<String> {
+         let vcodec = non_empty_trimmed(config.video_codec.as_deref()).unwrap_or("libx264");
+         let acodec = non_empty_trimmed(config.audio_codec.as_deref()).unwrap_or("copy");
+@@ -260,12 +325,24 @@ impl AssBurnInProcessor {
+             vcodec.to_string(),
+         ]);
+ 
+-        let video_bitrate = non_empty_trimmed(config.video_bitrate.as_deref());
++        let source_target = (config.rate_control == BurnInRateControl::Source).then(|| {
++            let limit = u64::from(config.max_bitrate_kbps);
++            let target = source_kbps.unwrap_or(limit).min(limit);
++            format!("{target}k")
++        });
++        let video_bitrate = source_target
++            .as_deref()
++            .or_else(|| non_empty_trimmed(config.video_bitrate.as_deref()));
+         if let Some(bitrate) = video_bitrate {
+             args.extend(["-b:v".to_string(), bitrate.to_string()]);
+         }
+ 
+-        append_quality_args(&mut args, vcodec, config.crf, video_bitrate.is_some());
++        if config.rate_control == BurnInRateControl::Quality {
++            append_quality_args(&mut args, vcodec, config.crf, video_bitrate.is_some());
++        }
++        if let Some(threads) = config.encoder_threads {
++            args.extend(["-threads:v".to_string(), threads.to_string()]);
++        }
+         append_preset_args(&mut args, vcodec, &config.preset);
+         args.extend(["-c:a".to_string(), acodec.to_string()]);
+         args.extend(config.output_options.iter().cloned());
+@@ -300,25 +377,33 @@ impl AssBurnInProcessor {
+         let ext = config
+             .output_extension
+             .as_deref()
++            .filter(|ext| !ext.is_empty() && *ext != "source")
+             .or_else(|| input_path_obj.extension().and_then(|s| s.to_str()))
+             .unwrap_or("mp4");
+ 
+-        let candidate = parent
+-            .join(format!("{}_burnin.{}", stem, ext))
+-            .to_string_lossy()
+-            .to_string();
+-        let candidate_abs = super::paths::lexical_absolute(&candidate);
+-        if super::paths::spelling_equal(
+-            &input_abs,
+-            &candidate_abs,
+-            super::paths::CasePolicy::Windows,
+-        ) {
+-            return Ok(parent
+-                .join(format!("{}_burnin2.{}", stem, ext))
+-                .to_string_lossy()
+-                .to_string());
++        let suffix = &config.output_suffix;
++        if suffix.contains(['/', '\\', ':', '\0'])
++            || !ext.chars().all(|c| c.is_ascii_alphanumeric())
++        {
++            return Err(srec_core::CoreError::PipelineError(
++                "Invalid burn-in output suffix or extension".to_owned(),
++            ));
+         }
+-        Ok(candidate)
++        // Treat case-only extension changes as a collision on every platform.
++        let suffix = if suffix.is_empty()
++            && input_path_obj
++                .extension()
++                .and_then(|ext| ext.to_str())
++                .is_some_and(|input_ext| input_ext.eq_ignore_ascii_case(ext))
++        {
++            "_burnin"
++        } else {
++            suffix
++        };
++        Ok(parent
++            .join(format!("{stem}{suffix}.{ext}"))
++            .to_string_lossy()
++            .into_owned())
+     }
+ 
+     /// Subtitle candidates recorded for `video_path` by the session pairing:
+@@ -499,6 +584,18 @@ impl Processor for AssBurnInProcessor {
+             ));
+         }
+ 
++        if config.rate_control == BurnInRateControl::Fixed
++            && non_empty_trimmed(config.video_bitrate.as_deref()).is_none()
++        {
++            return Err(srec_core::CoreError::PipelineError(
++                "Fixed bitrate requires a video bitrate".to_owned(),
++            ));
++        }
++        if config.rate_control == BurnInRateControl::Source && config.max_bitrate_kbps == 0 {
++            return Err(srec_core::CoreError::PipelineError(
++                "Source bitrate limit must be positive".to_owned(),
++            ));
++        }
+         let ffmpeg = Self::resolve_ffmpeg_path(&config);
+ 
+         let ass_by_stem = Self::build_ass_index(&input.inputs);
+@@ -644,7 +741,20 @@ impl Processor for AssBurnInProcessor {
+                 .stage(Path::new(output_path), config.overwrite)
+                 .await?;
+             let temp_path_str = temp_path.to_string_lossy().into_owned();
+-            let args = Self::build_args(video_path, &ass_path, &temp_path_str, &config);
++            let source_kbps = if config.rate_control == BurnInRateControl::Source {
++                let kbps = Self::probe_video_bitrate(video_path).await;
++                if kbps.is_none() {
++                    logs.push(JobLogEntry::warn(format!(
++                        "Video bitrate unavailable for {video_path}, using {} kbps",
++                        config.max_bitrate_kbps
++                    )));
++                }
++                kbps
++            } else {
++                None
++            };
++            let args =
++                Self::build_args(video_path, &ass_path, &temp_path_str, &config, source_kbps);
+ 
+             info!("Burning ASS into {} -> {}", video_path, output_path);
+             debug!("FFmpeg args: {:?}", args);
+@@ -1037,6 +1147,111 @@ mod tests {
+         assert_eq!(outputs, vec!["video.xml"]);
+     }
+ 
++    #[tokio::test]
++    #[ignore = "requires FFprobe and FFmpeg with libx264 and subtitles"]
++    async fn burnin_source_rate_produces_mp4_and_keeps_paired_inputs() {
++        let dir = TempDir::new().unwrap();
++        let path = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
++        let video = path("live clip.flv");
++        let ass = path("live clip.ass");
++        let output = path("live clip.mp4");
++        let generate = Command::new("ffmpeg")
++            .args([
++                "-v",
++                "error",
++                "-f",
++                "lavfi",
++                "-i",
++                "testsrc2=s=320x240:d=1",
++                "-c:v",
++                "libx264",
++                "-b:v",
++                "600k",
++                &video,
++            ])
++            .kill_on_drop(true)
++            .output();
++        let result = tokio::time::timeout(Duration::from_secs(15), generate)
++            .await
++            .unwrap()
++            .unwrap();
++        assert!(result.status.success(), "{:?}", result.stderr);
++        let rate = AssBurnInProcessor::probe_video_bitrate(&video)
++            .await
++            .unwrap();
++        assert!((599..=601).contains(&rate), "{rate}");
++        tokio::fs::write(&ass, "[Script Info]\nScriptType: v4.00+\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,Chat\n").await.unwrap();
++        let input = ProcessorInput {
++            inputs: vec![video, ass],
++            config: Some(
++                serde_json::json!({
++                    "rate_control": "source", "output_extension": "mp4", "output_suffix": "",
++                    "preset": "superfast", "encoder_threads": 13, "passthrough_inputs": true
++                })
++                .to_string(),
++            ),
++            ..Default::default()
++        };
++        let result = tokio::time::timeout(
++            Duration::from_secs(30),
++            AssBurnInProcessor::new().process(&input, &ProcessorContext::noop("test")),
++        )
++        .await
++        .unwrap()
++        .unwrap();
++        assert!(Path::new(&output).is_file());
++        assert_eq!(result.items_produced, vec![output.clone()]);
++        let mut expected = input.inputs;
++        expected.push(output);
++        assert_eq!(result.outputs, expected);
++    }
++
++    #[test]
++    fn burnin_bitrate_modes_replace_quality_and_limit_the_video_stream() {
++        let mut config = AssBurnInConfig {
++            video_bitrate: Some("8000k".into()),
++            rate_control: BurnInRateControl::Source,
++            encoder_threads: Some(13),
++            ..Default::default()
++        };
++        let build = |config: &AssBurnInConfig, rate| {
++            AssBurnInProcessor::build_args("in.flv", "in.ass", "out.mp4", config, rate)
++        };
++        for (rate, expected) in [
++            (Some(6123), "6123k"),
++            (Some(25012), "21000k"),
++            (None, "21000k"),
++        ] {
++            let args = build(&config, rate);
++            assert!(args.windows(2).any(|pair| pair == ["-b:v", expected]));
++            assert!(args.windows(2).any(|pair| pair == ["-threads:v", "13"]));
++            assert!(!args.iter().any(|arg| arg == "-crf"));
++        }
++        config.rate_control = BurnInRateControl::Fixed;
++        let args = build(&config, None);
++        assert!(args.windows(2).any(|pair| pair == ["-b:v", "8000k"]));
++        assert!(!args.iter().any(|arg| arg == "-crf"));
++        config.rate_control = BurnInRateControl::Quality;
++        assert!(build(&config, None).iter().any(|arg| arg == "-crf"));
++    }
++
++    #[test]
++    fn burnin_output_names_protect_the_input_even_when_the_suffix_is_empty() {
++        let mut config = AssBurnInConfig::default();
++        let path = |video, config: &AssBurnInConfig| {
++            AssBurnInProcessor::determine_output_path_for_video(video, config, None)
++        };
++        assert_eq!(path("test.flv", &config).unwrap(), "test_burnin.flv");
++        config.output_extension = Some("mp4".into());
++        config.output_suffix.clear();
++        assert_eq!(path("test.flv", &config).unwrap(), "test.mp4");
++        assert_eq!(path("test.MP4", &config).unwrap(), "test_burnin.mp4");
++        config.output_suffix = "_弹幕".into();
++        assert_eq!(path("test.flv", &config).unwrap(), "test_弹幕.mp4");
++        config.output_suffix = "/../other".into();
++        assert!(path("test.flv", &config).is_err());
++    }
++
+     #[test]
+     fn test_build_args_hardware_encoders_keep_subtitles_on_cpu_and_map_flags() {
+         let flag_value = |args: &[String], flag: &str| -> Option<String> {
+@@ -1056,6 +1271,7 @@ mod tests {
+                 crf: 23,
+                 ..Default::default()
+             },
++            None,
+         );
+         assert_eq!(
+             flag_value(&vaapi, "-vaapi_device").as_deref(),
+@@ -1081,6 +1297,7 @@ mod tests {
+                 hwaccel: Some("cuda".to_string()),
+                 ..Default::default()
+             },
++            None,
+         );
+         assert_eq!(
+             flag_value(&nvenc_default_preset, "-cq").as_deref(),
+@@ -1099,6 +1316,7 @@ mod tests {
+                 preset: "p4".to_string(),
+                 ..Default::default()
+             },
++            None,
+         );
+         assert_eq!(flag_value(&nvenc_p4, "-preset").as_deref(), Some("p4"));
+ 
+@@ -1114,6 +1332,7 @@ mod tests {
+                 output_options: vec!["-tag:v".to_string(), "avc1".to_string()],
+                 ..Default::default()
+             },
++            None,
+         );
+         assert_eq!(flag_value(&vt, "-b:v").as_deref(), Some("6000k"));
+         assert!(!vt.contains(&"-q:v".to_string()));
+@@ -1132,6 +1351,7 @@ mod tests {
+                 preset: "fast".to_string(),
+                 ..Default::default()
+             },
++            None,
+         );
+         assert_eq!(flag_value(&qsv, "-hwaccel").as_deref(), Some("qsv"));
+         assert_eq!(
+diff --git a/rust-srec/frontend/src/components/pipeline/presets/processors/ass-burnin-config-form.tsx b/rust-srec/frontend/src/components/pipeline/presets/processors/ass-burnin-config-form.tsx
+index 030954e16283542c290d1097c102ad1004fa40f7..a683612f3d0561c7c4203313bcf78efb8e356dde 100644
+--- a/rust-srec/frontend/src/components/pipeline/presets/processors/ass-burnin-config-form.tsx
++++ b/rust-srec/frontend/src/components/pipeline/presets/processors/ass-burnin-config-form.tsx
+@@ -46,6 +46,11 @@ const ENCODING_FIELDS: ReadonlyArray<keyof AssBurninConfig> = [
+   'audio_codec',
+   'crf',
+   'video_bitrate',
++  'rate_control',
++  'max_bitrate_kbps',
++  'encoder_threads',
++  'output_extension',
++  'output_suffix',
+   'preset',
+ ];
+ 
+@@ -84,6 +89,21 @@ export function AssBurninConfigForm({
+   });
+ 
+   const { qualitySpec } = encoding;
++  const rateControl = useWatch({ control, name: fieldPath('rate_control') });
++  const extension = useWatch({ control, name: fieldPath('output_extension') });
++  const formats = [
++    { value: 'source', label: <Trans>Same as source</Trans> },
++    { value: 'mp4', label: 'MP4' },
++    { value: 'mkv', label: 'MKV' },
++    { value: 'flv', label: 'FLV' },
++  ];
++  if (
++    typeof extension === 'string' &&
++    extension &&
++    !formats.some(({ value }) => value === extension)
++  ) {
++    formats.push({ value: extension, label: extension.toUpperCase() });
++  }
+ 
+   const [ffmpegPath, fontsDir, outputOptions, passthroughInputs, excludeAss] =
+     useWatch({
+@@ -156,22 +176,79 @@ export function AssBurninConfigForm({
+               placeholder="copy"
+               className="font-mono text-xs"
+             />
++            <ProcessorSelectField
++              control={control}
++              name={fieldPath('rate_control')}
++              label={<Trans>Rate control</Trans>}
++              options={[
++                {
++                  value: 'quality',
++                  label: <Trans>Quality (encoder default)</Trans>,
++                },
++                { value: 'fixed', label: <Trans>Fixed target bitrate</Trans> },
++                { value: 'source', label: <Trans>Match source bitrate</Trans> },
++              ]}
++            />
++            {rateControl === 'quality' && (
++              <ProcessorNumberField
++                control={control}
++                name={fieldPath('crf')}
++                label={`${i18n._(qualitySpec.label)} (${qualitySpec.min}-${qualitySpec.max})`}
++                description={i18n._(qualitySpec.description)}
++                min={qualitySpec.min}
++                max={qualitySpec.max}
++                step={1}
++                placeholder={String(qualitySpec.defaultValue)}
++              />
++            )}
++            {rateControl === 'source' ? (
++              <ProcessorNumberField
++                control={control}
++                name={fieldPath('max_bitrate_kbps')}
++                label={<Trans>Target bitrate limit (kbps)</Trans>}
++                description={
++                  <Trans>
++                    Also used when the source video bitrate is unavailable.
++                  </Trans>
++                }
++                min={1}
++                step={1}
++                placeholder="21000"
++              />
++            ) : (
++              <ProcessorTextField
++                control={control}
++                name={fieldPath('video_bitrate')}
++                label={<Trans>Video Bitrate</Trans>}
++                placeholder={i18n._(msg`e.g. 5000k`)}
++                className="font-mono text-xs"
++              />
++            )}
+             <ProcessorNumberField
+               control={control}
+-              name={fieldPath('crf')}
+-              label={`${i18n._(qualitySpec.label)} (${qualitySpec.min}-${qualitySpec.max})`}
+-              description={i18n._(qualitySpec.description)}
+-              min={qualitySpec.min}
+-              max={qualitySpec.max}
++              name={fieldPath('encoder_threads')}
++              label={<Trans>Video encoding threads</Trans>}
++              placeholder={i18n._(msg`Automatic`)}
++              min={0}
++              max={256}
+               step={1}
+-              placeholder={String(qualitySpec.defaultValue)}
++            />
++            <ProcessorSelectField
++              control={control}
++              name={fieldPath('output_extension')}
++              label={<Trans>Output Format</Trans>}
++              options={formats}
+             />
+             <ProcessorTextField
+               control={control}
+-              name={fieldPath('video_bitrate')}
+-              label={<Trans>Video Bitrate</Trans>}
+-              placeholder={i18n._(msg`e.g. 5000k`)}
+-              className="font-mono text-xs"
++              name={fieldPath('output_suffix')}
++              label={<Trans>Filename suffix</Trans>}
++              description={
++                <Trans>
++                  Leave blank to keep the name. A matching source path adds
++                  _burnin.
++                </Trans>
++              }
+             />
+             <EncodingPresetField
+               state={encoding}
